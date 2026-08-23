@@ -89,7 +89,8 @@ def csr_from_sel(sel, block=BLOCK, nnz_s=None):
 
 
 def build_sparse_csr_topk(q, k, topk_ratio=0.15, scale=None, neighbor=0,
-                          sink_tokens=0, block=BLOCK, route_chunk=256):
+                          sink_tokens=0, audio_range=None, block=BLOCK,
+                          route_chunk=256):
     """SLA topk 块稀疏路由（逐行对齐 LightX2V get_block_map）。
 
     q,k: [S,H,D] fp16 -> (cnt, off, ccnt, cidx) 同 SolAttn CSR 格式。
@@ -102,8 +103,15 @@ def build_sparse_csr_topk(q, k, topk_ratio=0.15, scale=None, neighbor=0,
       4. 块大小统一 64（LightX2V BLKQ/BLKK 可分离，本实现受 sm70 kernel 约束）。
 
     topk 选块用 kthvalue（无排序；并列多选无害——分数相等的块多保留几个无损，
-    与 torch.topk 的精确 K 个语义在排序上等价）。sink_tokens 强制保留前缀块
-    （H3 text/cond/ref/audio，SLA 原版无，按 H3 场景补充）。
+    与 torch.topk 的精确 K 个语义在排序上等价）。
+
+    保底（H3 特有，SLA 原版无）：
+    - sink_tokens: 序列前缀（text/cond/ref）token 数，强制保留前 N 块；
+    - audio_range: (start_token, end_token) **音频段**（PackedLayout.segments 的
+      audio 段行范围）。H3 序列是 [text | ref | audio | video]，音频段不在前缀
+      sink 内——SLA topk 稀疏会砍掉音频行的大部分 key 块，**音频质量崩**
+      （实测：<500Hz 能量 34% vs dense 7%，开头/结尾最严重）。audio_range
+      段强制保留（不稀疏）。
 
     route_chunk: 流式分块（S=174k, NB=2720, H=40 时 scores 全量 ~1.2GB fp32，
     chunk=256 后 ~110MB；每行独立计算，输出与全量逐位一致）。
@@ -113,9 +121,13 @@ def build_sparse_csr_topk(q, k, topk_ratio=0.15, scale=None, neighbor=0,
     qc, kc, NB = _block_means(q, k_center, block)       # 打分用去中心化 key 的块均值
     NQB = NB
     K = max(1, min(NB, int(topk_ratio * NB)))
-    # 每行选中数上界 = top-K + 邻域 + sink + 并列余量；slot 用上界省显存
+    # 每行选中数上界 = top-K + 邻域 + sink + 音频段 + 并列余量；slot 用上界省显存
     sink_nb = math.ceil(sink_tokens / block)
-    slot = min(NB, K + 2 * neighbor + sink_nb + 16)
+    audio_nb = 0
+    if audio_range is not None and audio_range[1] > audio_range[0]:
+        audio_nb = ((audio_range[1] + block - 1) // block
+                    - audio_range[0] // block)
+    slot = min(NB, K + 2 * neighbor + sink_nb + audio_nb + 16)
     off = torch.zeros(H * NQB, slot, dtype=torch.int32, device=q.device)
     cnt = torch.zeros(H * NQB, dtype=torch.int32, device=q.device)
     off_v = off.view(H, NQB, slot)
@@ -135,6 +147,9 @@ def build_sparse_csr_topk(q, k, topk_ratio=0.15, scale=None, neighbor=0,
             sel |= ((kj[None, None, :] - qi[:, None, None]).abs() <= neighbor)
         if sink_nb > 0:
             sel[:, :, :sink_nb] = True
+        if audio_nb > 0:
+            a_blk = audio_range[0] // block
+            sel[:, :, a_blk:a_blk + audio_nb] = True
         cnt_c, off_c, _, _ = csr_from_sel(sel, block=block, nnz_s=slot)
         off_v[:, c:c + C, :] = off_c.reshape(H, C, slot)
         cnt_v[:, c:c + C] = cnt_c.reshape(H, C)

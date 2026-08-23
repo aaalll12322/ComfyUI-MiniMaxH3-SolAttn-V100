@@ -119,14 +119,24 @@ def _sparse_attn(q, k, v, heads, scale, opts):
     prefix_tokens = int(opts.get(PREFIX_TOKENS_KEY, 0))
     sparsity_ratio = float(opts.get(SPARSITY_KEY, 0.85))
     topk_ratio = max(0.01, min(0.99, 1.0 - sparsity_ratio))
+    # 音频段保底：forward 桥接 hook 把 PackedLayout 的 audio 段注入
+    # transformer_options["sla_layout"]；音频段强制不稀疏（H3 音频质量修复）
+    layout_info = opts.get("sla_layout") or {}
+    audio_range = None
+    audio = layout_info.get("audio")
+    if audio is not None and audio[1] > audio[0]:
+        audio_range = (int(audio[0]), int(audio[1]))
     cnt, off, ccnt, cidx = sla_routing.build_sparse_csr_topk(
-        q3, k3, topk_ratio=topk_ratio, scale=scale, sink_tokens=prefix_tokens)
+        q3, k3, topk_ratio=topk_ratio, scale=scale, sink_tokens=prefix_tokens,
+        audio_range=audio_range)
     if S not in _REPORTED_STATS:
         _REPORTED_STATS.add(S)
         dens = float(cnt.float().mean().item()) / max((S + 63) // 64, 1)
-        print(f"[SLAV100][v0.1] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
-              f"（topk_ratio={topk_ratio:.2f}）| prefix_tokens={prefix_tokens} "
-              f"（sink 保底）", flush=True)
+        a_info = (f"audio_rows={audio_range[1] - audio_range[0]}"
+                  if audio_range else "audio=UNKNOWN")
+        print(f"[SLAV100][v0.2] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
+              f"（topk_ratio={topk_ratio:.2f}）| prefix_tokens={prefix_tokens} | "
+              f"{a_info}（保底）", flush=True)
     softmax_scale = float(scale if scale is not None else 1.0 / math.sqrt(D))
     cu = torch.tensor([0, S], dtype=torch.int32, device=q.device)
     out, _lse = torch.ops.comfy_v100_solattn_cuda.varlen_fwd_sparse(
@@ -203,6 +213,45 @@ def sla_attention_override(original, q, k, v, heads, mask=None, attn_precision=N
 sla_attention_override._sla_override = True
 
 
+def _install_layout_hook(diffusion_model):
+    """桥接 minimax_payload -> transformer_options（幂等）。
+
+    H3 的 PackedLayout（含音频段行范围）经 minimax_payload 传给 model forward
+    （extra_conds），**不经过 transformer_options**——attention override 拿不到。
+    这里包一层 diffusion_model.forward：把 layout.segments 里的 audio 段
+    (start, end) 行范围注入 transformer_options["sla_layout"]，供 override
+    做音频段保底（SLA topk 稀疏会砍掉音频行的 key 块 → 音频质量崩，实测
+    <500Hz 能量 34% vs dense 7%，开头/结尾最严重）。
+    """
+    if getattr(diffusion_model, "_sla_layout_hooked", False):
+        return
+    import types
+    orig_forward = diffusion_model.forward
+
+    def wrapped(self, x, timestep, context, transformer_options=None,
+                minimax_payload=None, **kwargs):
+        if transformer_options is None:
+            transformer_options = {}
+        payload = minimax_payload or {}
+        layout = payload.get("layout")
+        if layout is not None and isinstance(transformer_options, dict):
+            segs = getattr(layout, "segments", None)
+            if segs:
+                audio = next(((a, b) for a, b, k in segs if k == "audio"), None)
+                video = next(((a, b) for a, b, k in segs if k == "video"), None)
+                transformer_options["sla_layout"] = {
+                    "seq_len": int(getattr(layout, "seq_len", 0)),
+                    "audio": (int(audio[0]), int(audio[1])) if audio else None,
+                    "video": (int(video[0]), int(video[1])) if video else None,
+                }
+        return orig_forward(x, timestep, context,
+                            transformer_options=transformer_options,
+                            minimax_payload=minimax_payload, **kwargs)
+
+    diffusion_model.forward = types.MethodType(wrapped, diffusion_model)
+    diffusion_model._sla_layout_hooked = True
+
+
 class SLAV100:
     @classmethod
     def INPUT_TYPES(cls):
@@ -274,8 +323,9 @@ class SLAV100:
         transformer_options[DENSE_BLOCKS_KEY] = parse_blocks(dense_blocks, n_blocks)
         transformer_options[PREFIX_TOKENS_KEY] = int(h3_prefix_tokens)
         _install_block_index(diffusion)
-        LOGGER.info("[SLAV100][v0.1] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
-                    "min_tokens=%d dense_blocks=%s prefix=%d",
+        _install_layout_hook(diffusion)                 # 音频段保底：桥接 layout -> options
+        LOGGER.info("[SLAV100][v0.2] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
+                    "min_tokens=%d dense_blocks=%s prefix=%d audio_guard=auto",
                     bool(fp16_safe), float(sparsity_ratio), float(start_percent),
                     float(end_percent), int(min_tokens), dense_blocks or "(none)",
                     int(h3_prefix_tokens))
