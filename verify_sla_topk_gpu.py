@@ -134,24 +134,6 @@ def main():
         print(f"  密度={dens_a*100:.1f}% | 稀疏vs dense rel-L2={rel_aud:.4f} | "
               f"kernel {t_kernel_aud:.2f}ms（audio 块保底）")
 
-        print("\n== linear_comp 线性补偿实验（官方 calc_linear, softmax feature map）==")
-        from sla_nodes import _linear_comp
-
-        def run_comp(csr):
-            out = run(csr)                                # [S,H,D]
-            return out + _linear_comp(q3, k3, v3)         # 都是 [S,H,D]
-        # 1) 纯稀疏 + 线性补偿（无 audio 保底，对齐"论文完整 SLA 近似"）
-        out_lc = run_comp(csr_sla).reshape(S, H, D).permute(1, 0, 2).unsqueeze(0)
-        rel_lc = (out_lc.float() - o_dn.float()).norm() / o_dn.float().norm()
-        t_lc = bench(lambda: run_comp(csr_sla))
-        print(f"  稀疏+线性(无audio保底): rel-L2={rel_lc:.4f} | kernel+linear {t_lc:.2f}ms "
-              f"(vs 纯稀疏 {t_kernel_sla:.2f}ms)")
-        # 2) audio 保底 + 线性补偿
-        out_lca = run_comp(csr_aud).reshape(S, H, D).permute(1, 0, 2).unsqueeze(0)
-        rel_lca = (out_lca.float() - o_dn.float()).norm() / o_dn.float().norm()
-        t_lca = bench(lambda: run_comp(csr_aud))
-        print(f"  audio保底+线性: rel-L2={rel_lca:.4f} | kernel+linear {t_lca:.2f}ms")
-
         print("\n== SolAttn 阈值路由对照（tau=1.0, sink=1024）==")
         csr_sol = build_sparse_csr(q3, k3, tau=1.0, sink_tokens=1024)
         dens_sol = float(csr_sol[0].float().mean()) / ((S + 63) // 64)

@@ -13,12 +13,8 @@ dynamic_sparse_attn / get_block_map）+ 预编译 sm70 keep-or-drop kernel
 机制：
   1. pooled 块均值打分 qc·kc^T（对齐 SLA 训练路由）
   2. 每行保留分数最高 top-K 块（sparsity_ratio=0.85 → 15% 密度，对齐官方 config）
-  3. H3 前缀 sink 保底（text/cond/ref/audio，h3_prefix_tokens）+ 音频段保底（audio_range）
+  3. H3 前缀 sink 保底（text/cond/ref/audio，h3_prefix_tokens）
   4. 稀疏块用 keep-or-drop kernel 计算（V100 sm70 特供）
-  5. linear_comp（可选，默认关）：对齐论文完整 SLA 的**线性注意力补偿**
-     （o_l = φ(Q)(φ(K)ᵀV) / (φ(Q)Σφ(K))，softmax feature map，官方 core.py
-     calc_linear，无 Proj 直接相加）。实验特性——判断 lightx2v LoRA 的蒸馏
-     路径是否含线性部分（真机质量对比定论）。
 
 参数语义与 SolAttn 节点对齐（start_percent/end_percent/min_tokens/dense_blocks/
 h3_prefix_tokens 完全相同），便于已有 SolAttn 工作流迁移。
@@ -37,7 +33,6 @@ MIN_TOKENS_KEY = "sla_min_tokens"
 DENSE_BLOCKS_KEY = "sla_dense_blocks"
 PREFIX_TOKENS_KEY = "sla_prefix_tokens"
 SPARSITY_KEY = "sla_sparsity_ratio"
-LINEAR_COMP_KEY = "sla_linear_comp"
 _BLOCK_INDEX_HOOKED = set()
 _REPORTED_STATS = set()
 
@@ -105,22 +100,6 @@ def parse_blocks(spec, count):
     return frozenset(out)
 
 
-def _linear_comp(q3, k3, v3):
-    """线性注意力补偿（对齐 thu-ml/SLA 官方 core.py calc_linear）。
-
-    o_l = φ(Q)(φ(K)ᵀV) / (1e-5 + φ(Q)·Σφ(K))，feature map = softmax（over head
-    dim），无 Proj 直接相加（lightx2v LoRA 无 proj_l 权重）。全量计算（所有 K 块
-    参与），O(S·H·D²)；fp32 计算防 NaN（V100 无 bf16 硬件），开销 ~ms 级。
-    """
-    qf = torch.softmax(q3.float(), dim=-1)                 # [S,H,D]
-    kf = torch.softmax(k3.float(), dim=-1)
-    kvsum = torch.einsum("shd,she->hde", kf, v3.float())   # [H,D,D]
-    ksum = kf.sum(dim=0)                                   # [H,D]
-    denom = (1e-5 + torch.einsum("shd,hd->sh", qf, ksum)).unsqueeze(-1)   # [S,H,1]
-    o_l = torch.einsum("shd,hde->she", qf, kvsum) / denom  # [S,H,D]
-    return o_l.half()
-
-
 def _sparse_attn(q, k, v, heads, scale, opts):
     """SLA topk 块稀疏路径。q,k,v: (B,H,S,D) fp16"""
     from . import sla_routing
@@ -162,8 +141,6 @@ def _sparse_attn(q, k, v, heads, scale, opts):
     cu = torch.tensor([0, S], dtype=torch.int32, device=q.device)
     out, _lse = torch.ops.comfy_v100_solattn_cuda.varlen_fwd_sparse(
         q3, k3, v3, None, cu, cu, cnt, off, ccnt, cidx, S, S, softmax_scale)
-    if bool(opts.get(LINEAR_COMP_KEY, False)):
-        out = out + _linear_comp(q3, k3, v3)              # 都是 [S,H,D]（论文完整 SLA 线性补偿，实验）
     return out.reshape(1, S, H * D)                       # [B,S,H*D]（与 comfy_attention 同布局）
 
 
@@ -297,8 +274,6 @@ class SLAV100:
                                              "tooltip": "H3 序列 text/cond/ref/audio 前缀 token 数（KV sink 保底，不可稀疏；图生视频参考图场景 1024 起步）"}),
             },
             "optional": {
-                "linear_comp": ("BOOLEAN", {"default": False,
-                                            "tooltip": "实验：线性注意力补偿（论文完整 SLA）。o = 稀疏 + φ(Q)(φ(K)ᵀV)/(φ(Q)Σφ(K))（softmax feature map，无 Proj）。验证 lightx2v LoRA 蒸馏路径是否含线性部分"}),
                 "debug_nan": ("BOOLEAN", {"default": False}),
                 "profile": ("BOOLEAN", {"default": False}),
             },
@@ -318,8 +293,7 @@ class SLAV100:
 
     def patch(self, model, fp16_safe=True, sparsity_ratio=0.85, start_percent=0.2,
               end_percent=0.9, min_tokens=1024, dense_blocks="0-1,-1",
-              h3_prefix_tokens=1024, linear_comp=False, debug_nan=False,
-              profile=False):
+              h3_prefix_tokens=1024, debug_nan=False, profile=False):
         if not torch.cuda.is_available() or not any(
             torch.cuda.get_device_capability(index) == (7, 0)
             for index in range(torch.cuda.device_count())
@@ -348,14 +322,13 @@ class SLAV100:
         n_blocks = len(getattr(diffusion, "blocks", None) or ())
         transformer_options[DENSE_BLOCKS_KEY] = parse_blocks(dense_blocks, n_blocks)
         transformer_options[PREFIX_TOKENS_KEY] = int(h3_prefix_tokens)
-        transformer_options[LINEAR_COMP_KEY] = bool(linear_comp)
         _install_block_index(diffusion)
         _install_layout_hook(diffusion)                 # 音频段保底：桥接 layout -> options
-        LOGGER.info("[SLAV100][v0.3] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
-                    "min_tokens=%d dense_blocks=%s prefix=%d audio_guard=auto linear_comp=%s",
+        LOGGER.info("[SLAV100][v0.2] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
+                    "min_tokens=%d dense_blocks=%s prefix=%d audio_guard=auto",
                     bool(fp16_safe), float(sparsity_ratio), float(start_percent),
                     float(end_percent), int(min_tokens), dense_blocks or "(none)",
-                    int(h3_prefix_tokens), bool(linear_comp))
+                    int(h3_prefix_tokens))
         return (patched,)
 
 
