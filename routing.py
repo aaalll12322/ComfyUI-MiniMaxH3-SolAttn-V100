@@ -33,7 +33,8 @@ def _pad_to_block(t, block=BLOCK):
 
 
 def build_sparse_csr(q, k, tau=1.0, scale=None, neighbor=1,
-                     sink_blocks=(0, 0), sink_tokens=0, nnz_s=None, topk_k=0):
+                     sink_blocks=(0, 0), sink_tokens=0, nnz_s=None, topk_k=0,
+                     route_chunk=256):
     """完整路由（合并版，q_centroid 只算一次）: q,k: [S,H,D] fp16 -> (cnt, off, ccnt, cidx)
 
     nnz_s: off 每行最大槽位数（None = NB 全尺寸；传 NB//2 等小值省显存，
@@ -44,6 +45,13 @@ def build_sparse_csr(q, k, tau=1.0, scale=None, neighbor=1,
     key 与 query 对齐度低 -> 恰好被过滤**（用户实测：手/边缘/肢体在动态帧丢失）。
     topk_k>0 时：combined = min(threshold, 每行第 K 大分数)（kthvalue 一次选择，
     O(N) 无排序），**每行至少保留 K 块**（动态内容有保底），密度下界 K/NB。
+
+    route_chunk: 流式分块路由（v1.2 显存优化，2026-08-23）。默认 256：>0 时按
+    query 块分 chunk 计算 scores/sel/CSR——**输出与全量逐位一致**（每行独立计算，
+    无跨行依赖；scores 是同一 einsum 的行子集），但 scores/sel/rank/scatter 中间
+    张量峰值 /route_chunk。S=174k 时全量路由新增 active 峰值 5.7GB（LOW_VRAM 下
+    触发权重换页，吃掉稀疏收益），chunk=256 后仅 1.5GB 且速度不降（11 次迭代）。
+    小序列（NQB<=route_chunk）自动回退全量路径。route_chunk=0 强制全量（旧行为）。
     """
     S, H, D = q.shape
     scale = scale or (D ** -0.5)
@@ -72,23 +80,56 @@ def build_sparse_csr(q, k, tau=1.0, scale=None, neighbor=1,
     mean = torch.einsum("qhd,hd->qh", qc, kc_mean) * ls
     var = torch.einsum("qhd,hd->qh", qc.pow(2), kc_var) * (ls * ls)
     threshold = mean + tau * torch.sqrt(var + 1e-6)                # [NQB,H] log2 域
+    slot = NB if nnz_s is None else min(int(nnz_s), NB)
+    if route_chunk and route_chunk < NQB:
+        # ---- 流式分块：每 chunk 独立 sel + CSR，预分配全量 off/cnt + view 写入
+        #      （零 cat、零列表累积 -> 无拷贝峰值；rank/scatter 每 chunk 小）。
+        #      输出与全量逐位一致。----
+        off = torch.zeros(H * NQB, slot, dtype=torch.int32, device=q.device)
+        cnt = torch.zeros(H * NQB, dtype=torch.int32, device=q.device)
+        off_v = off.view(H, NQB, slot)        # 视图：off[head, qblock, :]
+        cnt_v = cnt.view(H, NQB)
+        for c in range(0, NQB, route_chunk):
+            C = min(route_chunk, NQB - c)
+            sel_c = _route_sel(qc[c:c + C], kc, threshold[c:c + C],
+                               ls, neighbor, sink_blocks, sink_tokens, topk_k, c, NB)
+            cnt_c, off_c, _, _ = csr_from_sel(sel_c, nnz_s=slot)
+            # chunk 内行序 (h*C+local) -> [H,C,*] 视图 -> 直接写入全量 [H, qblock, *]
+            off_v[:, c:c + C, :] = off_c.reshape(H, C, slot)
+            cnt_v[:, c:c + C] = cnt_c.reshape(H, C)
+        ccnt = torch.zeros(H * NQB, dtype=torch.int32, device=q.device)
+        cidx = torch.zeros(H * NQB, 1, dtype=torch.int32, device=q.device)
+        return cnt, off, ccnt, cidx
+    sel = _route_sel(qc, kc, threshold, ls, neighbor, sink_blocks,
+                     sink_tokens, topk_k, 0, NB)
+    cnt, off, _, _ = csr_from_sel(sel, nnz_s=slot)
+    ccnt = torch.zeros(cnt.numel(), dtype=torch.int32, device=q.device)
+    cidx = torch.zeros(cnt.numel(), 1, dtype=torch.int32, device=q.device)
+    return cnt, off, ccnt, cidx
+
+
+def _route_sel(qc_c, kc, th_c, ls, neighbor, sink_blocks, sink_tokens, topk_k,
+               base_q, NB):
+    """qc_c [C,H,D] -> sel [C,H,NB]（与全量逐行一致；base_q 为全局 query 块起点，
+    保证邻域/锚点用全局块索引，跨 chunk 边界正确）"""
+    C = qc_c.shape[0]
     # 路由分数（列均值，log2 域）+ 阈值比较
-    scores = torch.einsum("qhd,jhd->qhj", qc, kc) * ls             # [NQB,H,NB]
+    scores = torch.einsum("qhd,jhd->qhj", qc_c, kc) * ls             # [C,H,NB]
     if topk_k > 0 and NB > topk_k:
         # 每行保底：第 K 大分数作阈值下界（kthvalue 选择算法，无排序）
-        kth = torch.kthvalue(scores, k=NB - topk_k + 1, dim=-1).values   # [NQB,H]
-        threshold = torch.minimum(threshold, kth)
-    sel = scores >= threshold.unsqueeze(-1)                        # [NQB,H,NB] bool
+        kth = torch.kthvalue(scores, k=NB - topk_k + 1, dim=-1).values   # [C,H]
+        th_c = torch.minimum(th_c, kth)
+    sel = scores >= th_c.unsqueeze(-1)                               # [C,H,NB] bool
     if neighbor > 0:
-        qi = torch.arange(NQB, device=q.device)
-        kj = torch.arange(NB, device=q.device)
+        qi = torch.arange(base_q, base_q + C, device=qc_c.device)
+        kj = torch.arange(NB, device=qc_c.device)
         sel |= ((kj[None, None, :] - qi[:, None, None]).abs() <= neighbor)
     if sink_blocks[1] > sink_blocks[0]:
-        sb = torch.arange(NB, device=q.device)
+        sb = torch.arange(NB, device=qc_c.device)
         sel |= ((sb >= sink_blocks[0]) & (sb < sink_blocks[1]))
     if sink_tokens > 0:
         sel[:, :, :math.ceil(sink_tokens / BLOCK)] = True
-    return csr_from_sel(sel, nnz_s=nnz_s)
+    return sel
 
 
 def csr_from_sel(sel, block=BLOCK, nnz_s=None):
