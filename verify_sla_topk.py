@@ -18,8 +18,7 @@ import sys
 
 import torch
 
-sys.path.insert(0, r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100")
-from sla_routing import BLOCK, build_sparse_csr_topk
+from sla_routing import BLOCK, build_sparse_csr_topk   # 脚本放插件目录内运行即可 import
 
 
 # ---------------- LightX2V get_block_map 参考实现（逐行复刻） ----------------
@@ -118,8 +117,8 @@ def main():
         fails += 0 if bool(same) else 1
 
     print("\n== 3. 真实激活质量（S=6154, H=56, 截断 S 控内存）==")
-    snap = torch.load(r"E:\xxx\_h3_sparse_snapshots.pt",
-                      map_location="cpu", weights_only=True)
+    snap_path = sys.argv[1] if len(sys.argv) > 1 else "_h3_sparse_snapshots.pt"
+    snap = torch.load(snap_path, map_location="cpu", weights_only=True)
     q, k, v = snap[6154]
     S_full = q.shape[-2]
     SLICE = 2048                                   # CPU 内存限制，截断序列

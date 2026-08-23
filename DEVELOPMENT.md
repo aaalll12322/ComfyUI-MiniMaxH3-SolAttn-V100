@@ -47,6 +47,9 @@ Sol-Attn (V100) 节点（单节点 patch）
 7. **top-k 保底（v1.1.1 质量修复）**：Sol-Attn 阈值路由是"均值对齐检测"（只保留 `scores > mean+τ·std` 的块），**高动态/新内容块的 key 与 query 对齐度低 → 恰好被过滤**（用户实测：手/边缘/肢体在动态帧丢失）。修复 = 每行保底 top-K：`combined_threshold = min(threshold, kthvalue(第 K 大))`，kthvalue 一次选择 O(N) 无排序，`sel = scores >= combined` 数学上 = 阈值路由 ∪ top-K。节点参数 `topk_blocks`（默认 32）。真实激活快照 rel 0.1157→0.0619（-47%）。
 8. **阈值公式的 var 是 kc 跨块方差**（全局常数，对每个块相同）——"var 推高阈值剪动态块"是误解；动态块被剪只因对齐度低。**不要**改成 `mean - α·var`（会把无关块拉进来），top-K 保底才是对症。
 9. **路由性能（v1.1）**：去 `sel_perm.any()` 每层 GPU→CPU 同步（LOW_VRAM 下打断权重预取流水线）；rank 改 int32；off 支持 nnz_s 缩小（kernel 运行时读 num_blks，多余槽位不读）；**块统计视图化**（fp16 view+sum，零 F.pad/float 拷贝——非连续输入上 F.pad 慢 ~17 倍）。S=98512 路由 182→35.6ms，S=174112 不再 OOM。
+10. **SLA top-K 路由（v1.2，SLAV100 节点）逐行对齐 LightX2V `get_block_map`**：①**smooth-k**——k 先减序列均值再池化（SageAttention 技巧，官方训练路由用去中心化 key，块均值反映"变化"而非绝对大小，选块显著不同，必须对齐）；②打分 = pooled_qblocks @ pooled_kblocks^T（不乘 scale，排序不受正 scale 影响）；③topk = `int(topk_ratio × NB)` 截断（短序列保 1 块）；④选块用 kthvalue（无排序，并列多选无害——分数相等块多保留无损）。**不要**直接套 Sol-Attn 阈值路由（密度随内容浮动），SLA 是固定 top-K。
+11. **音频段保底（v1.2 质量修复）**：H3 序列 `[text | ref | audio | video]`，音频是倒数第二段（video 前），`h3_prefix_tokens` 只保 text/ref → SLA topk 稀疏砍掉音频行 key 块 → **音频质量崩**（真机实测 <500Hz 能量 34% vs dense 8%，开头/结尾最严重）。修复：forward 桥接 hook 把 `minimax_payload` 的 `PackedLayout.segments` 音频段 (a,b) 注入 transformer_options（payload 不经过 transformer_options，需桥接），路由对音频段强制保留。真机：<500Hz 34%→11%（≈dense 8%）。Sol-Attn 无此问题（阈值路由 40% 密度自适应）。
+12. **线性补偿实验（v1.2 结论：不可行）**：论文完整 SLA = 稀疏 + 线性注意力补偿（φ(Q)(φ(K)ᵀV)/φ(Q)Σφ(K)）+ Proj 投影层，但线性补偿**需要配套微调权重**（proj_l 缓解 softmax 与线性分布差异）。lightx2v LoRA 无 proj_l 且未蒸馏该路径——V100 实测（未蒸馏激活）：纯稀疏 rel 0.218 → 稀疏+线性 **0.915（恶化 4 倍）**。**结论：纯 top-K 就是 lightx2v SLA 的蒸馏目标与能力上限**；论文级 95% 稀疏需自训权重（无训练资源，不现实）。
 
 ## 4. 验证数据（本机 V100-SXM2-16GB, torch 2.8.0+cu128, ComfyUI Python 3.12）
 
@@ -150,5 +153,6 @@ top-k 每行额外覆盖 ~10 个阈值漏掉的块（正是动态/新内容块�
 
 ## 7. 版本历史
 
+- **v1.2.0（2026-08-23）**：新增 **SLA Top-K (V100)** 节点（`sla_nodes.py` + `sla_routing.py`，独立文件独立节点，与 SolAttn 互斥）：SLA topk 块稀疏（smooth-k + 块均值打分 + 每行 top-K，逐行对齐 LightX2V `get_block_map`）；**音频段自动保底**（PackedLayout forward 桥接，修复 SLA 稀疏下音频崩坏，<500Hz 34%→11%）；线性补偿实验结论（不可行，纯 topk = lightx2v 蒸馏目标）；含 v1.2 路由流式分块（`route_chunk`，S=174k 路由显存 5.7→1.5GB）。真机（同 seed）：1280×736/4s 38s/步（vs Sol 44s/dense 80s）、8s 115s（vs Sol 135s）、960×544/5s 20s（vs Sol 24s）、480p/10s 41s。验证：5/5 与 LightX2V 参考逐位对齐、chunk 一致性、GPU kernel 兼容。
 - **v1.1.1（2026-08-22）**：节点默认配置改为推荐值 `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", h3_prefix_tokens=1024, topk_blocks=32`（开箱即用）：①路由性能——去每层 GPU→CPU 同步、rank int32、off 缩 NB/2、块统计视图化（S=98512 182→35.6ms，S=174112 不 OOM）；②**质量修复 top-K 保底**（`topk_blocks` 参数，default 32）：`combined = min(threshold, kthvalue(第K大))` 每行保底 K 块，真实激活 rel 0.1157→0.0619（-47%），解决高动态/新内容块误剪；③prefix debug：首次调用打印 S/密度/prefix/topk；④真机 960×544/5s（S=20822）：24s/步 vs dense 33s/步（+27%），质量肉眼≈dense；480p/10s（S≈98512）42s/步（tau=0.75）。推荐配置：`tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`。
 - **v1.0.0（2026-08-20 正式版）**：单节点 = 内嵌 FP16Safe（`fp16safe.py`，v6.8.0 逻辑，自包含）+ Sol-Attn 稀疏（keep-or-drop，sparse-only kernel）。480p/10s 实测 **43s/步，画质肉眼无损**（~1.7× vs 纯 FP16Safe 71-74s）。参数对齐 kijai 风格；dense 兜底 = 原版 SDPA；Release 提供预编译 pyd。

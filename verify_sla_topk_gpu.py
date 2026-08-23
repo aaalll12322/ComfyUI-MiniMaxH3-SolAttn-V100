@@ -8,22 +8,24 @@
 3. 耗时：路由 ms / 稀疏 kernel ms / dense SDPA ms
 4. nvidia-smi util/power 监控（200ms 采样，GPU 铁律）
 
-运行环境：ComfyUI 自带 python（3.12 + torch cu128 + V100）：
-  E:/ai/ComfyUI-aki-v1.7/Python/python.exe verify_sla_topk_gpu.py
+运行环境：ComfyUI 自带 python（3.12 + torch cu128 + V100）。脚本放插件目录内运行，
+快照路径作参数传入：
+  python verify_sla_topk_gpu.py <激活快照.pt>
 """
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import torch
 
-sys.path.insert(0, r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100")
 from sla_routing import build_sparse_csr_topk          # noqa: E402
 from routing import build_sparse_csr                    # noqa: E402
 
-PYD = r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100\comfy_v100_solattn_cuda.cp312-win_amd64.pyd"
-SNAP = r"E:\xxx\_h3_sparse_snapshots.pt"
+_PLUGIN_DIR = Path(__file__).resolve().parent
+PYD = str(_PLUGIN_DIR / "comfy_v100_solattn_cuda.cp312-win_amd64.pyd")
+SNAP = sys.argv[1] if len(sys.argv) > 1 else "_h3_sparse_snapshots.pt"
 
 
 class GpuMonitor:

@@ -17,14 +17,14 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import torch
 
-sys.path.insert(0, r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100")
 import routing
 
-torch.ops.load_library(os.path.join(
-    r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100", "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"))
+_PLUGIN_DIR = Path(__file__).resolve().parent
+torch.ops.load_library(str(_PLUGIN_DIR / "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"))
 
 H, D = 56, 128
 SMI_Q = "utilization.gpu,power.draw,temperature.gpu,memory.used"
@@ -77,6 +77,7 @@ def eq_csr(a, b):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cpu-only", action="store_true")
+    ap.add_argument("--snapshot", default=None, help="H3 激活快照 .pt 路径（默认当前目录 _h3_sparse_snapshots.pt）")
     args = ap.parse_args()
 
     # ---------- 1. CPU 随机：chunk vs full 逐位一致 ----------
@@ -120,7 +121,8 @@ def main():
         print(f"       密度 ≈ {dens * 100:.1f}%（NB={NB}）")
 
     print("\n=== 3. GPU 真实激活质量（S=6154 快照）===")
-    snap = torch.load(r"E:\xxx\_h3_sparse_snapshots.pt", map_location="cpu", weights_only=True)
+    snap_path = args.snapshot if getattr(args, "snapshot", None) else "_h3_sparse_snapshots.pt"
+    snap = torch.load(snap_path, map_location="cpu", weights_only=True)
     q, k, v = [t.to("cuda") for t in snap[6154]]
     S = q.shape[-2]
     q3 = q.squeeze(0).permute(1, 0, 2)
