@@ -55,14 +55,16 @@ Sol-Attn sparse idea: most attention scores are noise — **compute only the few
 ## Quality comparison (v1.2.0, 1280×736/4s, same prompt/reference/seed/SLA LoRA)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="SLA Top-K vs Sol-Attn vs dense frame comparison">
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.gif" width="30%" alt="SLA Top-K (click for full video)"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.gif" width="30%" alt="Sol-Attn (click for full video)"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.gif" width="30%" alt="dense (click for full video)"></a>
 </p>
 
-| Video | Config | s/step |
-|---|---|---|
-| [SLA Top-K](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4) | SLA top-K sparse (17.9% density, audio guard) | 38s |
-| [Sol-Attn](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4) | Sol-Attn threshold routing (tau=0.75) | 44s |
-| [dense](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4) | acceleration off (pure FP16Safe) | 80s |
+**Left: SLA Top-K** (38 s/step, audio normal) ｜ **Center: Sol-Attn** (44 s/step) ｜ **Right: dense** (80 s/step) ｜ *GIF is a 360-wide preview (~1.8 MB); click for the 1280×736 original*
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="SLA Top-K vs Sol-Attn vs dense frame comparison (1s/3s)">
+</p>
 
 Frame differences are the same order as Sol-Attn vs dense (SSIM ~0.72-0.75, the normal sparse-vs-dense gap); SLA audio <500Hz energy 11% (dense 8%, 34% when broken) — the audio-segment guard fixes the audio degradation seen before v1.2.0.
 

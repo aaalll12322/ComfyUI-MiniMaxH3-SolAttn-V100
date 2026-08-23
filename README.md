@@ -55,14 +55,16 @@ Sol-Attn 稀疏的核心思路：attention 大多数 score 是噪声，**只对�
 ## 质量对比（v1.2.0，1280×736/4s，同提示词/参考图/种子/SLA LoRA）
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="SLA Top-K vs Sol-Attn vs dense 画面对比">
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.gif" width="30%" alt="SLA Top-K（点击查看原视频）"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.gif" width="30%" alt="Sol-Attn（点击查看原视频）"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.gif" width="30%" alt="dense（点击查看原视频）"></a>
 </p>
 
-| 视频 | 说明 | 每步 |
-|---|---|---|
-| [SLA Top-K](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4) | SLA topk 稀疏（17.9% 密度，音频段保底） | 38s |
-| [Sol-Attn](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4) | Sol-Attn 阈值路由（tau=0.75） | 44s |
-| [dense](https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4) | 关闭加速（纯 FP16Safe） | 80s |
+**左：SLA Top-K**（38s/步，音频正常）｜**中：Sol-Attn**（44s/步）｜**右：dense**（80s/步）｜*GIF 为 360 宽预览（约 1.8MB），点击查看 1280×736 原视频*
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="SLA Top-K vs Sol-Attn vs dense 帧对比（1s/3s）">
+</p>
 
 画面差异与 Sol-Attn vs dense 同量级（SSIM ~0.72-0.75，稀疏 vs dense 的正常差距）；SLA 音频 <500Hz 能量 11%（dense 8%、音频崩坏时为 34%），音频段保底修复了 v1.2.0 之前 SLA 稀疏下的音频退化。
 
