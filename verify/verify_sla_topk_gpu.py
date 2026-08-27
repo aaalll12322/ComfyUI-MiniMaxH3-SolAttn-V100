@@ -8,9 +8,9 @@
 3. 耗时：路由 ms / 稀疏 kernel ms / dense SDPA ms
 4. nvidia-smi util/power 监控（200ms 采样，GPU 铁律）
 
-运行环境：ComfyUI 自带 python（3.12 + torch cu128 + V100）。脚本放插件目录内运行，
-快照路径作参数传入：
-  python verify_sla_topk_gpu.py <激活快照.pt>
+运行环境：ComfyUI 自带 python（3.12 + torch cu128 + V100）。脚本放 verify/ 目录内运行，
+快照路径作参数传入（默认插件根目录 _h3_sparse_snapshots.pt）：
+  python verify/verify_sla_topk_gpu.py <激活快照.pt>
 """
 import subprocess
 import sys
@@ -20,12 +20,25 @@ from pathlib import Path
 
 import torch
 
+_PLUGIN_DIR = Path(__file__).resolve().parent.parent    # 插件根目录
+sys.path.insert(0, str(_PLUGIN_DIR))
+
 from sla_routing import build_sparse_csr_topk          # noqa: E402
 from routing import build_sparse_csr                    # noqa: E402
 
-_PLUGIN_DIR = Path(__file__).resolve().parent
-PYD = str(_PLUGIN_DIR / "comfy_v100_solattn_cuda.cp312-win_amd64.pyd")
-SNAP = sys.argv[1] if len(sys.argv) > 1 else "_h3_sparse_snapshots.pt"
+_EXT = ".so" if sys.platform.startswith("linux") else ".pyd"
+_PYD_CANDIDATES = sorted(_PLUGIN_DIR.glob(f"comfy_v100_solattn_cuda*{_EXT}"))
+if not _PYD_CANDIDATES:
+    _PYD_CANDIDATES = [
+        f for f in sorted(_PLUGIN_DIR.glob("comfy_v100_solattn_cuda*"))
+        if f.suffix in (".pyd", ".so")
+    ]
+PYD = str(_PYD_CANDIDATES[0]) if _PYD_CANDIDATES else str(
+    _PLUGIN_DIR / "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"
+)
+SNAP = sys.argv[1] if len(sys.argv) > 1 else str(
+    _PLUGIN_DIR / "_h3_sparse_snapshots.pt"
+)
 
 
 class GpuMonitor:

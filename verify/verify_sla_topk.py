@@ -11,14 +11,16 @@
    （CPU 上截断 S 控制内存）
 
 用法（CPU 即可，无需 GPU）：
-  python verify_sla_topk.py
+  python verify/verify_sla_topk.py
 """
 import math
 import sys
+from pathlib import Path
 
 import torch
 
-from sla_routing import BLOCK, build_sparse_csr_topk   # 脚本放插件目录内运行即可 import
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 插件根目录
+from sla_routing import BLOCK, build_sparse_csr_topk
 
 
 # ---------------- LightX2V get_block_map 参考实现（逐行复刻） ----------------

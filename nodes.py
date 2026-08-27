@@ -18,6 +18,7 @@ dense_blocks / h3_prefix_tokens）；sparse-only kernel（native/ 源码可编�
 """
 import logging
 import math
+import sys
 from pathlib import Path
 
 import torch
@@ -35,20 +36,30 @@ _BLOCK_INDEX_HOOKED = set()
 _EXTENSION_LOADED = False
 _REPORTED_STATS = set()
 
-_PYD_NAME = "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"
+_PYD_NAME = "comfy_v100_solattn_cuda"
+
+
+def _kernel_suffix():
+    """按平台返回 kernel 文件后缀：Windows=.pyd，Linux=.so。"""
+    return ".so" if sys.platform.startswith("linux") else ".pyd"
 
 
 def _load_extension():
-    """加载预编译 kernel pyd（含 keep-or-drop sparse op；随插件分发，无需本地编译）。
+    """加载预编译 kernel（含 keep-or-drop sparse op；随插件分发，无需本地编译）。
 
-    按名称前缀 ``comfy_v100_solattn_cuda*.pyd`` 匹配：预编译版（cp312）与其他用户
+    按名称前缀 ``comfy_v100_solattn_cuda*.pyd``（Windows）或
+    ``comfy_v100_solattn_cuda*.so``（Linux）匹配：预编译版（cp312）与其他用户
     自行编译的版本（cp311/cp313 等，文件名后缀随 Python 版本变化）均可识别。
     """
     global _EXTENSION_LOADED
     if _EXTENSION_LOADED:
         return
     pyd_dir = Path(__file__).resolve().parent
-    candidates = sorted(pyd_dir.glob("comfy_v100_solattn_cuda*.pyd"))
+    candidates = sorted(pyd_dir.glob(f"comfy_v100_solattn_cuda*{_kernel_suffix()}"))
+    if not candidates:
+        # 兜底：忽略后缀匹配任意 pyd/so（跨平台复制场景）
+        candidates = sorted(pyd_dir.glob("comfy_v100_solattn_cuda*"))
+        candidates = [f for f in candidates if f.suffix in (".pyd", ".so")]
     if not candidates:
         raise RuntimeError(
             f"SolAttn: 缺少预编译 kernel {_PYD_NAME}（应随插件分发在插件目录下，"

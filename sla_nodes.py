@@ -21,6 +21,7 @@ h3_prefix_tokens 完全相同），便于已有 SolAttn 工作流迁移。
 """
 import logging
 import math
+import sys
 from pathlib import Path
 
 import torch
@@ -38,17 +39,21 @@ _REPORTED_STATS = set()
 
 
 def _load_extension():
-    """加载预编译 keep-or-drop sparse kernel pyd（与 SolAttn 同一库，幂等）。"""
+    """加载预编译 keep-or-drop sparse kernel（与 SolAttn 同一库，幂等）。
+
+    Windows 匹配 .pyd，Linux 匹配 .so（见 nodes.py 的 _kernel_suffix 约定）。
+    """
     try:
         _ = torch.ops.comfy_v100_solattn_cuda.varlen_fwd_sparse
         return                                          # 已被本插件/其他节点加载
     except (AttributeError, RuntimeError):
         pass
     pyd_dir = Path(__file__).resolve().parent
-    candidates = sorted(pyd_dir.glob("comfy_v100_solattn_cuda*.pyd"))
+    ext = ".so" if sys.platform.startswith("linux") else ".pyd"
+    candidates = sorted(pyd_dir.glob(f"comfy_v100_solattn_cuda*{ext}"))
     if not candidates:
         raise RuntimeError(
-            "SLAV100: 缺少预编译 kernel comfy_v100_solattn_cuda*.pyd（应随插件分发）"
+            "SLAV100: 缺少预编译 kernel comfy_v100_solattn_cuda*.pyd/.so（应随插件分发）"
         )
     torch.ops.load_library(str(candidates[0]))
 

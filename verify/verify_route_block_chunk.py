@@ -10,7 +10,7 @@ scores/sel/rank/scatter 峰值 /route_chunk。验证点：
   4. GPU 速度 + 峰值显存：S=98512 / 174112，full vs chunk=32 路由耗时 + max_memory_allocated
   5. nvidia-smi 200ms 监控（util/power/temp）
 
-用法：python verify_route_block_chunk.py [--cpu-only]
+用法：python verify/verify_route_block_chunk.py [--cpu-only]
 """
 import argparse
 import os
@@ -21,10 +21,19 @@ from pathlib import Path
 
 import torch
 
+_PLUGIN_DIR = Path(__file__).resolve().parent.parent    # 插件根目录
+sys.path.insert(0, str(_PLUGIN_DIR))
+
 import routing
 
-_PLUGIN_DIR = Path(__file__).resolve().parent
-torch.ops.load_library(str(_PLUGIN_DIR / "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"))
+_ext = ".so" if sys.platform.startswith("linux") else ".pyd"
+_cands = sorted(_PLUGIN_DIR.glob(f"comfy_v100_solattn_cuda*{_ext}"))
+if not _cands:
+    _cands = [f for f in sorted(_PLUGIN_DIR.glob("comfy_v100_solattn_cuda*"))
+              if f.suffix in (".pyd", ".so")]
+if not _cands:
+    raise RuntimeError("SolAttn: 缺少 kernel 文件（.pyd/.so）")
+torch.ops.load_library(str(_cands[0]))
 
 H, D = 56, 128
 SMI_Q = "utilization.gpu,power.draw,temperature.gpu,memory.used"

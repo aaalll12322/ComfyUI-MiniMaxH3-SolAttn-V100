@@ -6,26 +6,34 @@
 指标：rel 误差(vs dense)、密度、路由+kernel 耗时。判断 top-k 保底是否降低误差（质量↑）
 且密度开销可控。
 
-用法：python verify_topk_quality.py
+用法：python verify/verify_topk_quality.py
 """
 import os
 import sys
 import time
+from pathlib import Path
 
 import torch
 
-sys.path.insert(0, r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100")
+_PLUGIN_DIR = Path(__file__).resolve().parent.parent    # 插件根目录
+sys.path.insert(0, str(_PLUGIN_DIR))
 import routing
 
-torch.ops.load_library(os.path.join(
-    r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100", "comfy_v100_solattn_cuda.cp312-win_amd64.pyd"))
+_ext = ".so" if sys.platform.startswith("linux") else ".pyd"
+_cands = sorted(_PLUGIN_DIR.glob(f"comfy_v100_solattn_cuda*{_ext}"))
+if not _cands:
+    _cands = [f for f in sorted(_PLUGIN_DIR.glob("comfy_v100_solattn_cuda*"))
+              if f.suffix in (".pyd", ".so")]
+if not _cands:
+    raise RuntimeError("SolAttn: 缺少 kernel 文件（.pyd/.so）")
+torch.ops.load_library(str(_cands[0]))
 
 H, D = 56, 128
 
 
 def main():
     torch.cuda.init()
-    snap = torch.load(r"E:\xxx\_h3_sparse_snapshots.pt", map_location="cpu", weights_only=True)
+    snap = torch.load(_PLUGIN_DIR / "_h3_sparse_snapshots.pt", map_location="cpu", weights_only=True)
     q, k, v = [t.to("cuda") for t in snap[6154]]
     S = q.shape[-2]
     q3 = q.squeeze(0).permute(1, 0, 2)   # [S,H,D] 非连续（与节点一致）

@@ -79,14 +79,21 @@ git clone https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100.git
 # Option 2: copy the whole folder into custom_nodes/ (kernel needed, see below)
 ```
 
-**Getting the kernel** (`comfy_v100_solattn_cuda*.pyd`, pick one; the plugin auto-matches any pyd whose name starts with `comfy_v100_solattn_cuda` — no specific Python-version suffix required):
-- **Release prebuilt**: download from [GitHub Release](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/releases) (Windows + Python 3.12, zero compilation). **v1.1.1 is a pure-Python change — the kernel was NOT recompiled (sha256 `1518648115fa4c527a541ba996c59e0c5ff4c33bbca0ece82d4d56ea367c9f87`, same as v1.0.0) — grab the same pyd from the v1.0.0 Release**
+**Getting the kernel** (`comfy_v100_solattn_cuda*.pyd` / `*.so`, pick one; the plugin auto-matches any file whose name starts with `comfy_v100_solattn_cuda` — pyd on Windows, so on Linux; no specific Python-version suffix required):
+- **Release prebuilt (Windows)**: download from [GitHub Release](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/releases) (Windows + Python 3.12, zero compilation). **v1.1.1 is a pure-Python change — the kernel was NOT recompiled (sha256 `1518648115fa4c527a541ba996c59e0c5ff4c33bbca0ece82d4d56ea367c9f87`, same as v1.0.0) — grab the same pyd from the v1.0.0 Release**
 - **Build from source**: full source ships in `native/` (incl. CUTLASS), one command:
-  ```bash
-  cd native && python setup.py build_ext --inplace
-  # copy the artifact (comfy_v100_solattn_cuda.cpXXX-win_amd64.pyd, XXX follows the
-  # Python version used to build) to the plugin root — the plugin detects it automatically
-  ```
+  - **Windows** (MSVC; needs Visual Studio Build Tools + CUDA Toolkit + Windows SDK):
+    ```bash
+    cd native && python setup.py build_ext --inplace
+    # copy the artifact (comfy_v100_solattn_cuda.cpXXX-win_amd64.pyd, XXX follows the
+    # Python version used to build) to the plugin root — the plugin detects it automatically
+    ```
+  - **Linux** (GCC; needs CUDA Toolkit 12.x + python3-dev + ninja):
+    ```bash
+    cd native && CUDA_HOME=/usr/local/cuda-12.8 MAX_JOBS=8 python setup_linux.py build_ext --inplace
+    # artifact (comfy_v100_solattn_cuda.cpython-XXX-x86_64-linux-gnu.so, auto-stripped)
+    # copy to the plugin root — the plugin detects it automatically
+    ```
 
 Restart ComfyUI. Find **"Sol-Attn (V100)"** under the `sol_attn` category.
 
@@ -183,6 +190,7 @@ H3 model ──> LoraLoader(SLA LoRA) ──> SLA Top-K (V100) ──> sampler (
 
 ## Changelog
 
+- **v1.2.1 (2026-08-27)**: **Linux support** (from issue #2 community contribution, thanks lesca) — new `native/setup_linux.py` (GCC build + auto-strip of debug symbols, artifact ~1MB ≈ Windows pyd); nodes & verify scripts now load the kernel by platform (`.pyd` on Windows / `.so` on Linux), `sla_nodes.py` included; verified on WSL2 + V100 (SLA topk density 28.9% rel-L2 0.2176, SolAttn 40.0%/0.1970).
 - **v1.2.0 (2026-08-23)**: new **SLA Top-K (V100)** node (`sla_nodes.py` + `sla_routing.py`, separate files, separate node) — SLA top-K block sparsity for the lightx2v Minimax-h3-Turbo-SLA LoRA (smooth-k + block-mean scoring + per-row top-K, line-by-line aligned with LightX2V `get_block_map`); **audio-segment auto guard** (PackedLayout bridge, fixes audio corruption under SLA sparsity); includes the v1.2 streaming chunked routing (`route_chunk`, -74% routing VRAM on long sequences). Real machine: 1280×736/4s 38 s/step, 8s 115 s/step (vs Sol-Attn 44s/135s), 960×544/5s 20 s/step; audio & video normal. LoRA loads with native LoraLoader (no adaptation needed).
 - **v1.1.1 (2026-08-22, WIP)**: ① routing perf — removed per-layer GPU→CPU sync, rank int32, off half memory, view-based block stats (S=98512 route 182→35.6ms; S=174112 no longer OOM); ② **quality fix top-K guarantee** (`topk_blocks`, default 32): `combined = min(threshold, kthvalue(K-th largest))` keeps ≥K blocks per row; real-activation rel 0.1157→0.0619 (-47%), fixes hand/edge loss on high-motion/cut/text/complex-action scenes; ③ prefix debug: console prints `[SolAttn][v1.1.1] S=... density=... prefix_tokens=...`; ④ real-machine 960×544/5s (S=20822): **24 s/step vs 33 s/step dense (+27%), quality visually ≈ dense**; 480p/10s (S≈98512) 42 s/step (tau=0.75). Recommended `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`.
 - **v1.0.0 (2026-08-20) initial release**: single node = embedded FP16Safe (`fp16safe.py`, v6.8.0 logic, self-contained) + Sol-Attn sparse (keep-or-drop, sparse-only kernel). Measured 480p/10s at **43 s/step, no visible loss** (~1.7× vs pure FP16Safe 71-74 s/step). Parameters aligned to kijai style (tau / start_percent / end_percent / min_tokens / dense_blocks / h3_prefix_tokens); dense fallback = plain SDPA; kernel source in `native/` (self-buildable), prebuilt pyd from Release. Tag `[SolAttn-V100][V1.0]`.

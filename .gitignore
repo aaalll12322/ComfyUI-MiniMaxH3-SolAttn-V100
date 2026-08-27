@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 .workbuddy/
 *.pyd
+*.so
 native/build/
 native/_bt/
 build_*.log

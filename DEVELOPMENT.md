@@ -142,17 +142,23 @@ top-k 每行额外覆盖 ~10 个阈值漏掉的块（正是动态/新内容块�
 11. **非连续输入上 F.pad 慢 ~17 倍**（v1.1 实测）：q3 布局 [S,H,D] stride [D,S·D,1]，S 维跨 3.79M 跳转缓存全失效（S=29650 单次 pad 26ms vs 连续 1.55ms）。块统计改用视图化 view+sum（fp16 累加 64 项，误差 ~1e-3，对 sel 差异 0.006% 可忽略），不再 F.pad/全量 float()。
 12. **sparse kernel 仅支持全序列 qlen==klen 单次调用**（v1.1 实测）：q 分块×全 k（qlen≠klen）输出错误（rel 11.4 vs dense）；q/k 同步分块语义也不对（rel 6.2）。若 ComfyUI 路径分块调用 attention 会输出爆炸——当前实现依赖全序列单次调用，改动路径必须重测。
 13. **温度 ≠ 空闲**：稀疏 kernel util 99% 时温度 51-59°C（dense 70°C）——高占用低功耗特性（TC 未饱和），别用温度判断"还有优化空间"。
+14. **PyTorch Linux wheel 与 Windows wheel 架构列表可能不同（v1.2.1 实测）**：本机 Linux torch 2.7.1+cu128 的 arch_list 无 sm_70（`['sm_75', ...]`），V100 上 matmul 报 `no kernel image`；Linux 2.10.0+cu128 含 sm_70 全通（Windows 2.8.0 亦含 sm_70）。若遇此问题，用 `torch.cuda.get_arch_list()` 快速判断并更换 torch 版本即可。
+15. **Linux .so 体积膨胀是调试符号**：Ubuntu 默认 CFLAGS 带 `-g`，DWARF 占 ~5MB（5.88MB vs Windows pyd 972KB）；`strip --strip-debug` 后 984KB 相当。strip 必须放 `run()`（inplace 复制在 run 阶段完成），放 `build_extensions()` 不生效。
+16. **Linux venv/编译缺件（Ubuntu 标准坑）**：`python3 -m venv` 需先装 `python3.12-venv`（ensurepip）；编译 C++ 扩展需 `python3.12-dev`（Python.h）+ `ninja-build`。
+17. **WSL sudo 要密码卡死非交互**：`wsl -d <distro> -u root` 直接以 root 执行，绕开 sudo 密码提示（非交互 shell 会永远等输入）。
+18. **镜像源假象**：curl 不带 `-L` 时 NVIDIA 源显示 0B（301 重定向）；清华/阿里云镜像无 `wsl-ubuntu` CUDA 目录（404），CUDA toolkit 只能 NVIDIA 官方源；torch wheel 用阿里云 `pytorch-wheels/cu128/`（平铺目录，非 PEP 503，需 `--find-links` + 文件名含 `+cu128`）。
 
 ## 6. 已知限制与后续方向
 
 - **路由开销**：Python 层 ~35.6ms @ S=98512（v1.1），理论 GEMM 级 ~1-2ms。优化方向：fused routing CUDA kernel（重编译 pyd，消除 scores 中间张量）；步内相邻层路由复用（P1，需 PSNR 验证）。
 - **稀疏质量边界**：top-K 保底（v1.1.1）已解决高动态/新内容误剪，但密度与质量的平衡仍靠 tau/topk 调参。极敏感场景（精细文字/复杂肢体）建议 topk=64 或扩 dense_blocks/end_percent。
 - **tau_profile（per-block tau）**：kijai 支持按层配置 tau（敏感层低 τ、迟钝层高 τ），当前为全局 tau，后续可加。
-- **平台**：仅 V100/sm_70 + Windows + cp312 验证；pyd 需在目标平台重新编译。
+- **平台**：仅 V100/sm_70 验证；Windows（pyd）+ Linux（so，v1.2.1 起，WSL2 真机验证）均支持；pyd/so 需在目标平台编译。
 - **候选路线**：①自研 keep-or-drop CUTLASS kernel（绕开 PAI 实验代码）；②对照 NVlabs/Sana sol-engine `models/minimax_h3/A100/adapter.py`（官方 H3 适配 3.95×-4.52×）；③等官方参考实现。
 
 ## 7. 版本历史
 
+- **v1.2.1（2026-08-27）**：**Linux 支持**（源自 issue #2 社区贡献 lesca）——新增 `native/setup_linux.py`（GCC 分支 + 自动 strip，产物 ~1MB）；`nodes.py`/`sla_nodes.py`/验证脚本 kernel 加载改平台分支（`.pyd`/`.so` 双后缀兜底）；验证脚本移入 `verify/` 子目录并去除内部版本号（`verify_routing_v11.py`→`verify_routing.py` 等），路径改相对（跨平台）；`__init__.py` 版本对齐 1.2.1；`.gitignore` 补 `*.so`。WSL2 + V100 真机验证：`verify_sla_topk_gpu.py` SLA topk 密度 28.9% rel-L2 0.2176、SolAttn 40.0%/0.1970、dense 27.21ms；`verify_routing.py` ALL PASS；strip 后 .so 加载 + 两节点注册正常。
 - **v1.2.0（2026-08-23）**：新增 **SLA Top-K (V100)** 节点（`sla_nodes.py` + `sla_routing.py`，独立文件独立节点，与 SolAttn 互斥）：SLA topk 块稀疏（smooth-k + 块均值打分 + 每行 top-K，逐行对齐 LightX2V `get_block_map`）；**音频段自动保底**（PackedLayout forward 桥接，修复 SLA 稀疏下音频崩坏，<500Hz 34%→11%）；线性补偿实验结论（不可行，纯 topk = lightx2v 蒸馏目标）；含 v1.2 路由流式分块（`route_chunk`，S=174k 路由显存 5.7→1.5GB）。真机（同 seed）：1280×736/4s 38s/步（vs Sol 44s/dense 80s）、8s 115s（vs Sol 135s）、960×544/5s 20s（vs Sol 24s）、480p/10s 41s。验证：5/5 与 LightX2V 参考逐位对齐、chunk 一致性、GPU kernel 兼容。
 - **v1.1.1（2026-08-22）**：节点默认配置改为推荐值 `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", h3_prefix_tokens=1024, topk_blocks=32`（开箱即用）：①路由性能——去每层 GPU→CPU 同步、rank int32、off 缩 NB/2、块统计视图化（S=98512 182→35.6ms，S=174112 不 OOM）；②**质量修复 top-K 保底**（`topk_blocks` 参数，default 32）：`combined = min(threshold, kthvalue(第K大))` 每行保底 K 块，真实激活 rel 0.1157→0.0619（-47%），解决高动态/新内容块误剪；③prefix debug：首次调用打印 S/密度/prefix/topk；④真机 960×544/5s（S=20822）：24s/步 vs dense 33s/步（+27%），质量肉眼≈dense；480p/10s（S≈98512）42s/步（tau=0.75）。推荐配置：`tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`。
 - **v1.0.0（2026-08-20 正式版）**：单节点 = 内嵌 FP16Safe（`fp16safe.py`，v6.8.0 逻辑，自包含）+ Sol-Attn 稀疏（keep-or-drop，sparse-only kernel）。480p/10s 实测 **43s/步，画质肉眼无损**（~1.7× vs 纯 FP16Safe 71-74s）。参数对齐 kijai 风格；dense 兜底 = 原版 SDPA；Release 提供预编译 pyd。

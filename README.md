@@ -79,14 +79,21 @@ git clone https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100.git
 # 方式二：手动复制整个文件夹到 custom_nodes/（需要 kernel：见下方"kernel 获取"）
 ```
 
-**kernel 获取**（`comfy_v100_solattn_cuda*.pyd`，二选一；插件启动时自动匹配 `comfy_v100_solattn_cuda` 前缀的 pyd，**文件名不要求特定 Python 版本后缀**）：
-- **Release 预编译**：从 [GitHub Release](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/releases) 下载（Windows + Python 3.12，零编译）。**v1.1.1 为纯 Python 改动，kernel 未重编译（sha256 `1518648115fa4c527a541ba996c59e0c5ff4c33bbca0ece82d4d56ea367c9f87` 与 v1.0.0 相同）——从 v1.0.0 Release 下载同一份 pyd 即可**
+**kernel 获取**（`comfy_v100_solattn_cuda*.pyd` / `*.so`，二选一；插件启动时自动匹配 `comfy_v100_solattn_cuda` 前缀的 pyd（Windows）或 so（Linux），**文件名不要求特定 Python 版本后缀**）：
+- **Release 预编译（Windows）**：从 [GitHub Release](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/releases) 下载（Windows + Python 3.12，零编译）。**v1.1.1 为纯 Python 改动，kernel 未重编译（sha256 `1518648115fa4c527a541ba996c59e0c5ff4c33bbca0ece82d4d56ea367c9f87` 与 v1.0.0 相同）——从 v1.0.0 Release 下载同一份 pyd 即可**
 - **源码编译**：仓库自带完整源码（`native/`，含 CUTLASS），一条命令：
-  ```bash
-  cd native && python setup.py build_ext --inplace
-  # 产物（comfy_v100_solattn_cuda.cpXXX-win_amd64.pyd，XXX 随编译用的
-  # Python 版本变化）复制到插件根目录即可，插件自动识别
-  ```
+  - **Windows**（MSVC，需 Visual Studio Build Tools + CUDA Toolkit + Windows SDK）：
+    ```bash
+    cd native && python setup.py build_ext --inplace
+    # 产物（comfy_v100_solattn_cuda.cpXXX-win_amd64.pyd，XXX 随编译用的
+    # Python 版本变化）复制到插件根目录即可，插件自动识别
+    ```
+  - **Linux**（GCC，需 CUDA Toolkit 12.x + python3-dev + ninja）：
+    ```bash
+    cd native && CUDA_HOME=/usr/local/cuda-12.8 MAX_JOBS=8 python setup_linux.py build_ext --inplace
+    # 产物（comfy_v100_solattn_cuda.cpython-XXX-x86_64-linux-gnu.so，已自动 strip）
+    # 复制到插件根目录即可，插件自动识别
+    ```
 
 重启 ComfyUI。工作流中在 `sol_attn` 分类下找到 **"Sol-Attn (V100)"** 节点。
 
@@ -183,6 +190,7 @@ H3 模型 ──> LoraLoader(SLA LoRA) ──> SLA Top-K (V100) ──> 采样�
 
 ## 版本历史
 
+- **v1.2.1（2026-08-27）**：**Linux 支持**（源自 issue #2 社区贡献，感谢 lesca）——新增 `native/setup_linux.py`（GCC 编译 + 自动 strip 调试符号，产物 ~1MB 与 Windows pyd 相当）；节点与验证脚本的 kernel 加载改为按平台匹配 `.pyd`（Windows）/ `.so`（Linux），`sla_nodes.py` 同步支持；WSL2 + V100 真机验证通过（SLA topk 密度 28.9% rel-L2 0.2176、SolAttn 40.0%/0.1970）。
 - **v1.2.0（2026-08-23）**：新增 **SLA Top-K (V100)** 节点（`sla_nodes.py` + `sla_routing.py`，独立文件独立节点）——配合 lightx2v Minimax-h3-Turbo-SLA LoRA 的 SLA topk 块稀疏（smooth-k + 块均值打分 + 每行 top-K，逐行对齐 LightX2V `get_block_map`）；**音频段自动保底**（PackedLayout 桥接，修复 SLA 稀疏下音频崩坏）；含 v1.2 路由流式分块（`route_chunk`，长序列路由显存 -74%）。真机：1280×736/4s 38s/步、8s 115s/步（vs Sol-Attn 44s/135s）、960×544/5s 20s/步；音频/画面正常。LoRA 用原生 LoraLoader 加载（无需适配）。
 - **v1.1.1（2026-08-22）**：①路由性能——去每层 GPU→CPU 同步、rank int32、off 显存减半、块统计视图化（S=98512 路由 182→35.6ms，S=174112 不再 OOM）；②**质量修复 top-K 保底**（`topk_blocks`，default 32）：`combined = min(threshold, kthvalue(第K大))` 每行保底 K 块，真实激活 rel 0.1157→0.0619（-47%），解决高动态/切镜/文字/复杂动作下手部与边缘丢失；③prefix debug：控制台打印 `[SolAttn][v1.1.1] S=... 密度=... prefix_tokens=...`；④真机 960×544/5s（S=20822）：**24s/步 vs dense 33s/步（+27%），质量肉眼≈dense**；480p/10s（S≈98512）42s/步（tau=0.75）。推荐配置 `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`。
 - **v1.0.0（2026-08-20）正式版**：单节点 = 内嵌 FP16Safe（`fp16safe.py`，v6.8.0 逻辑，自包含）+ Sol-Attn 稀疏（keep-or-drop，sparse-only kernel）。480p/10s 实测 **43s/步，画质肉眼无损**（~1.7× vs 纯 FP16Safe 71-74s）。参数对齐 kijai 风格（tau / start_percent / end_percent / min_tokens / dense_blocks / h3_prefix_tokens）；dense 兜底 = 原版 SDPA；kernel 源码在 `native/` 可自行编译，Release 提供预编译 pyd。版本串 `[SolAttn-V100][V1.0]`。

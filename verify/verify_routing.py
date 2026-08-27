@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""verify_routing_v11.py — SolAttn routing v1.1 修改验证（2026-08-21）。
+"""verify_routing.py — SolAttn routing 正确性验证（v1.1 修改，2026-08-21）。
 
 验证点（对照逐行 Python 参考实现，CPU 上跑小规模）：
   1. 无 nnz_s（全尺寸）时：新 csr_from_sel == 旧逻辑（逐行参考）
@@ -8,15 +8,16 @@
   4. GPU 上小规模端到端（build_sparse_csr + 无 .any()/无 .item() 路径）无异常
   5. 密度统计（cap 前后差异）
 
-用法：python verify_routing_v11.py [--gpu]（--gpu 在 V100 上跑 CUDA 路径）
+用法：python verify/verify_routing.py [--gpu]（--gpu 在 V100 上跑 CUDA 路径）
 """
 import argparse
 import math
 import sys
+from pathlib import Path
 
 import torch
 
-sys.path.insert(0, r"E:\xxx\ComfyUI-MiniMaxH3-SolAttn-V100")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 插件根目录
 import routing
 
 
