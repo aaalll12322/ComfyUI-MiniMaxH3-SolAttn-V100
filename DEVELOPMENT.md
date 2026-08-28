@@ -147,6 +147,7 @@ top-k 每行额外覆盖 ~10 个阈值漏掉的块（正是动态/新内容块�
 16. **Linux venv/编译缺件（Ubuntu 标准坑）**：`python3 -m venv` 需先装 `python3.12-venv`（ensurepip）；编译 C++ 扩展需 `python3.12-dev`（Python.h）+ `ninja-build`。
 17. **WSL sudo 要密码卡死非交互**：`wsl -d <distro> -u root` 直接以 root 执行，绕开 sudo 密码提示（非交互 shell 会永远等输入）。
 18. **镜像源假象**：curl 不带 `-L` 时 NVIDIA 源显示 0B（301 重定向）；清华/阿里云镜像无 `wsl-ubuntu` CUDA 目录（404），CUDA toolkit 只能 NVIDIA 官方源；torch wheel 用阿里云 `pytorch-wheels/cu128/`（平铺目录，非 PEP 503，需 `--find-links` + 文件名含 `+cu128`）。
+19. **`h3_prefix_tokens` 设 ≈S 导致末尾帧崩坏（issue #3，2026-08-28 用户确认）**：控制台日志 `S=...` 是序列长度，被误读为该参数的建议值 → 用户设 19008（> S=18921 的总块数 296×64）→ sink 保底覆盖几乎全序列，超出设计语义 → 最后几帧画面崩坏 + 声音异常。**默认 1024 即可，与 S 无关**。教训：日志/文档里不得出现"建议 ≥ 实际前缀"这类引导用户按 S 调整的措辞（已全部改为"默认即可，勿设 ≈S"）。
 
 ## 6. 已知限制与后续方向
 

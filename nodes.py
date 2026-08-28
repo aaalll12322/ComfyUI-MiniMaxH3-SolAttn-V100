@@ -151,13 +151,13 @@ def _sparse_attn(q, k, v, heads, scale, opts):
     cnt, off, ccnt, cidx = routing.build_sparse_csr(
         q3, k3,
         tau=tau, scale=scale, sink_tokens=prefix_tokens, nnz_s=nnz_s, topk_k=topk_k)
-    # 首次调用打印序列统计（prefix debug：确认 sink_tokens 是否覆盖 text+cond+ref+audio）
+    # 首次调用打印序列统计（prefix debug：确认 sink_tokens 生效；注意 S 是序列长度，不是 prefix_tokens 建议值）
     if S not in _REPORTED_STATS:
         _REPORTED_STATS.add(S)
         dens = float(cnt.float().mean().item()) / max((S + 63) // 64, 1)
         print(f"[SolAttn][v1.1.1] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
-              f"| prefix_tokens={prefix_tokens}（建议 = text+cond+ref+audio 实际 token 数，"
-              f"用于 sink 保底）| topk_blocks={topk_k}", flush=True)
+              f"| prefix_tokens={prefix_tokens}（KV sink 保底，默认 1024 即可，"
+              f"勿设为 ≈S，否则末尾帧崩坏）| topk_blocks={topk_k}", flush=True)
     softmax_scale = float(scale if scale is not None else 1.0 / math.sqrt(D))
     cu = torch.tensor([0, S], dtype=torch.int32, device=q.device)
     out, _lse = torch.ops.comfy_v100_solattn_cuda.varlen_fwd_sparse(
@@ -257,7 +257,7 @@ class SolAttnV100:
                 "dense_blocks": ("STRING", {"default": "0-1,-1",
                                             "tooltip": "保留 dense 的 transformer 块，如 '0-1'=前两层，'0-2,-1'=前三层+最后一层（-1 从末尾数）；空=全部稀疏"}),
                 "h3_prefix_tokens": ("INT", {"default": 1024, "min": 0, "max": 65536, "step": 64,
-                                             "tooltip": "H3 序列 text/cond/ref/audio 前缀 token 数（KV sink 保底；首次运行看控制台 [SolAttn] S=... 建议 ≥ 实际前缀；图生视频参考图场景 1024 起步）"}),
+                                             "tooltip": "KV sink 保底：保护序列开头 token 不被稀疏。保持默认 1024 即可，与序列长度 S 无关；勿按控制台 S=... 调整、勿设为 ≈S（会破坏路由，实测导致末尾帧崩坏）"}),
                 "topk_blocks": ("INT", {"default": 32, "min": 0, "max": 512, "step": 4,
                                         "tooltip": "每行保底块数（质量修复）：阈值路由是'均值对齐检测'，高动态/新内容块对齐度低会被过滤（手/边缘/肢体动态帧丢失）。topk 强制每行保留分数最高 K 块，动态内容保底。0=关闭。32 对 1540 块 ≈ 2% 密度开销"}),
             },

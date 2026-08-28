@@ -144,6 +144,7 @@ Note: 480p/10s (S≈98512) measured 42 s/step (v1.1 route + tau=0.75) — not co
 8. **scatter+masked_fill trap**: `off.scatter_(1, rank, col)` writes "slots" while `masked_fill_(~sel)` clears "column positions" — the two coordinate systems pollute each other. Use advanced indexing `off[rows, pos] = col[cols]` to write only selected positions.
 9. **VRAM-peak swapping eats gains (long seq + limited VRAM)**: a fast kernel ≠ fast end-to-end; an extra kernel's memory peak forces model swapping, eating all compute gains. Always benchmark end-to-end on real hardware, not just the kernel in isolation.
 10. **Incomplete component removal on rename**: besides deleting the module files, also clean nodes.py imports, transformer_options keys, parameters and log references — grep each one for leftovers.
+11. **`h3_prefix_tokens` ≈ S corrupts the last frames (issue #3, confirmed 2026-08-28)**: the console log `S=...` is the *sequence length* and was misread as a suggested value for this parameter → a user set 19008 (> S=18921's 296 blocks × 64) → the sink guard covered nearly the whole sequence, beyond its design semantics → last frames broke + audio artifacts. **Default 1024 is correct; it is unrelated to S.** Lesson: never phrase docs/logs as "suggest ≥ actual prefix" (which steers users toward S) — all such wording has been replaced with "keep default, do not set ≈ S".
 
 ## 6. Known limits & next steps
 

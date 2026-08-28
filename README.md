@@ -122,13 +122,13 @@ H3 模型 ──> Sol-Attn (V100) ──> 采样器（KSampler 等）
 | `end_percent` | 0.9 | 采样进度高于此比例走 dense（0.9=尾部 10% 步保真，推荐默认；1.0=不启用尾部 dense，最快） |
 | `min_tokens` | 1024 | 序列短于此 token 数不走稀疏（直接 SDPA） |
 | `dense_blocks` | "0-1,-1" | 保留 dense 的 transformer 块，如 `"0-1"`=前两层，`"0-2,-1"`=前三层+最后一层（-1 从末尾数）；空=全部稀疏 |
-| `h3_prefix_tokens` | 1024 | H3 序列 text/cond/ref/audio 前缀 token 数（KV sink 保底；图生视频参考图场景 1024 起步；首次运行看控制台 `[SolAttn][v1.1.1] S=...` 建议 ≥ 实际前缀） |
+| `h3_prefix_tokens` | 1024 | KV sink 保底：保护序列开头 token 不被稀疏。**保持默认 1024 即可，与序列长度 S 无关**——控制台日志里的 `S=...` 是序列长度，不是该参数的参考值；**勿设为 ≈S**（sink 保护覆盖几乎全序列，超出设计语义，实测导致末尾几帧画面崩坏） |
 | `topk_blocks` | 32 | **每行保底块数（质量修复）**：阈值路由是"均值对齐检测"，高动态/新内容块对齐度低会被过滤（手/边缘/肢体在动态帧丢失）。topk 强制每行保留分数最高 K 块。0=关闭（v1.0 行为）。32 对 1540 块 ≈ 2% 密度开销 |
 | `debug_nan` / `profile` | false | 透传 FP16Safe 的 NaN 检测 / 耗时统计 |
 
 ### 推荐配置
 
-- **默认配置 = 推荐配置（v1.1.1，开箱即用）**：`tau=0.75, start_percent=0.2, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32, h3_prefix_tokens=1024` → 480p/10s 43s/步；960×544/5s 24s/步（质量≈dense）。`h3_prefix_tokens` 建议按首次运行控制台 `[SolAttn] S=...` 调整到 ≥ 实际前缀
+- **默认配置 = 推荐配置（v1.1.1，开箱即用）**：`tau=0.75, start_percent=0.2, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32, h3_prefix_tokens=1024` → 480p/10s 43s/步；960×544/5s 24s/步（质量≈dense）。`h3_prefix_tokens` **保持默认 1024 即可，不要按控制台 `[SolAttn] S=...` 调整**（S 是序列长度，两者无关）
 - **速度优先**：`tau=1.0, topk_blocks=16`（密度更低更快，画质需自行确认）
 - **极致质量**：`topk_blocks=64`（每行保底更多，动态/文字细节最稳，速度损失明显）
 - **保守**：`dense_blocks="0-2,-1"` 或 `end_percent=0.8`（更多层/尾部走 dense，质量更稳，稍慢）
@@ -190,6 +190,7 @@ H3 模型 ──> LoraLoader(SLA LoRA) ──> SLA Top-K (V100) ──> 采样�
 
 ## 版本历史
 
+- **v1.2.2（2026-08-28）**：**修复 `h3_prefix_tokens` 文档误导（issue #3）**——原日志/tooltip/README 中"建议 = text+cond+ref+audio 实际 token 数"的措辞被误读为应按序列长度 S 调整，用户设成 ≈S（19008）后末尾几帧画面崩坏；现统一改为"**保持默认 1024 即可，与 S 无关，勿设为 ≈S**"（日志、节点 tooltip、README 中英参数表与推荐配置同步更新），DEVELOPMENT 增补踩坑记录。
 - **v1.2.1（2026-08-27）**：**Linux 支持**（源自 issue #2 社区贡献，感谢 lesca）——新增 `native/setup_linux.py`（GCC 编译 + 自动 strip 调试符号，产物 ~1MB 与 Windows pyd 相当）；节点与验证脚本的 kernel 加载改为按平台匹配 `.pyd`（Windows）/ `.so`（Linux），`sla_nodes.py` 同步支持；WSL2 + V100 真机验证通过（SLA topk 密度 28.9% rel-L2 0.2176、SolAttn 40.0%/0.1970）。
 - **v1.2.0（2026-08-23）**：新增 **SLA Top-K (V100)** 节点（`sla_nodes.py` + `sla_routing.py`，独立文件独立节点）——配合 lightx2v Minimax-h3-Turbo-SLA LoRA 的 SLA topk 块稀疏（smooth-k + 块均值打分 + 每行 top-K，逐行对齐 LightX2V `get_block_map`）；**音频段自动保底**（PackedLayout 桥接，修复 SLA 稀疏下音频崩坏）；含 v1.2 路由流式分块（`route_chunk`，长序列路由显存 -74%）。真机：1280×736/4s 38s/步、8s 115s/步（vs Sol-Attn 44s/135s）、960×544/5s 20s/步；音频/画面正常。LoRA 用原生 LoraLoader 加载（无需适配）。
 - **v1.1.1（2026-08-22）**：①路由性能——去每层 GPU→CPU 同步、rank int32、off 显存减半、块统计视图化（S=98512 路由 182→35.6ms，S=174112 不再 OOM）；②**质量修复 top-K 保底**（`topk_blocks`，default 32）：`combined = min(threshold, kthvalue(第K大))` 每行保底 K 块，真实激活 rel 0.1157→0.0619（-47%），解决高动态/切镜/文字/复杂动作下手部与边缘丢失；③prefix debug：控制台打印 `[SolAttn][v1.1.1] S=... 密度=... prefix_tokens=...`；④真机 960×544/5s（S=20822）：**24s/步 vs dense 33s/步（+27%），质量肉眼≈dense**；480p/10s（S≈98512）42s/步（tau=0.75）。推荐配置 `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`。

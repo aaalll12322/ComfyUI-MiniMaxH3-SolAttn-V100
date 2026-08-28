@@ -276,7 +276,7 @@ class SLAV100:
                 "dense_blocks": ("STRING", {"default": "0-1,-1",
                                             "tooltip": "保留 dense 的 transformer 块，如 '0-1'=前两层，'0-2,-1'=前三层+最后一层；空=全部稀疏"}),
                 "h3_prefix_tokens": ("INT", {"default": 1024, "min": 0, "max": 65536, "step": 64,
-                                             "tooltip": "H3 序列 text/cond/ref/audio 前缀 token 数（KV sink 保底，不可稀疏；图生视频参考图场景 1024 起步）"}),
+                                             "tooltip": "KV sink 保底：保护序列开头 token 不被稀疏。保持默认 1024 即可，与序列长度 S 无关；勿设为 ≈S（会破坏路由，实测导致末尾帧崩坏）"}),
             },
             "optional": {
                 "debug_nan": ("BOOLEAN", {"default": False}),
