@@ -6,6 +6,17 @@
 >
 > **AI-assisted development notice**: This project was developed by the author with the help of an AI assistant (DeepSeek-V4-Flash). The author has no computer-science background; code and docs were co-written with AI. The project is shared as-is under the MIT license; if you run into issues, please open an Issue and we will help within our capabilities.
 
+> ⏸️ **Maintenance pause (from 2026-09-01)**
+>
+> This project is developed and maintained by a single person (me). I'm away for work and the GPU machine (V100) is not at hand, so **no testing, reproduction or verification is possible** — **maintenance and updates are paused from 2026-09-01**.
+>
+> Every change here must be validated on real hardware (kernel behavior, routing quality, video and audio output all need end-to-end measurement). Without a GPU I cannot confirm a change actually works, nor reproduce reported problems, so I'm pausing rather than publishing untested updates.
+>
+> - Released versions (v1.2.x and earlier) keep working as-is;
+> - During the pause I **cannot handle Issues / PRs** or respond to usage feedback (there is no other maintainer);
+> - If you want to keep using it: troubleshooting notes are in [DEVELOPMENT.md](DEVELOPMENT.md); for stability switch to the FP16Safe node (dense); to change the code, **vibe-coding tools (AI coding assistants)** can help you patch it yourself;
+> - Thanks for your understanding.
+
 Two independent nodes (mutually exclusive on the same MODEL — attach only one):
 
 - **Sol-Attn (V100)** (default, v1.1.1): Sol-Attn threshold routing (keep-or-drop), training-free, no paired LoRA needed. On V100 (sm_70), MiniMax H3 drops from **71-74 s/step to 43 s/step at 480p/10s (~1.7×); 24 s/step vs 33 s/step dense at 960×544/5s (+27%) with quality visually ≈ dense**.
