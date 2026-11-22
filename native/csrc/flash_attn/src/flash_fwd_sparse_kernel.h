@@ -111,6 +111,11 @@ inline __device__ void sparse_attn_1rowblock(const Params &params, const int bid
     Tensor sK = make_tensor(sQ.data() + (Kernel_traits::Share_Q_K_smem ? 0 : kSmemQElems),
                             typename Kernel_traits::SmemLayoutKV{});
     Tensor sV = make_tensor(sK.data() + kSmemKVElems, typename Kernel_traits::SmemLayoutKV{});
+    // exp-occ-96k: sP points at smem_+48KB (old P segment start) but launch no longer
+    // allocates smem for P, so this address is past the allocated region. Safe because
+    // sP is only used by local_tile()/partition_fragment_A() as a layout view for index
+    // math; all P data lives in register rP and is exchanged via __shfl_sync, never read
+    // through this pointer.
     Tensor sP = make_tensor(sV.data() + kSmemKVElems, typename Kernel_traits::SmemLayoutP{});
     Tensor sVt = make_tensor(sV.data(), typename Kernel_traits::SmemLayoutVtransposed{});
     Tensor sVtNoSwizzle = make_tensor(sV.data().get(), typename Kernel_traits::SmemLayoutVtransposedNoSwizzle{});

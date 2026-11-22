@@ -21,10 +21,11 @@ DEFINE_FLASH_FORWARD_SPARSE_KERNEL(flash_fwd_sparse_kernel, bool Is_dropout, boo
 
 template<typename Kernel_traits, bool Is_dropout, bool Is_causal>
 void run_flash_sparse_fwd(Flash_fwd_params_sparse &params, cudaStream_t stream) {
+    // exp-occ-96k: P is layout-only (data lives in register rP, exchanged via __shfl_sync),
+    // never touched through smem. Drop cosize(SmemLayoutP)=4096 elems (8KB): 56KB -> 48KB.
     constexpr size_t smem_size =
         (decltype(cute::cosize(typename Kernel_traits::SmemLayoutQ{}))::value
-         + 2 * decltype(cute::cosize(typename Kernel_traits::SmemLayoutKV{}))::value
-         + decltype(cute::cosize(typename Kernel_traits::SmemLayoutP{}))::value)
+         + 2 * decltype(cute::cosize(typename Kernel_traits::SmemLayoutKV{}))::value)
         * sizeof(typename Kernel_traits::Element);
     static_assert(smem_size <= 96 * 1024,
                   "SM70/V100 dynamic shared memory usage must be <= 96KB");
@@ -57,6 +58,12 @@ void run_flash_sparse_fwd(Flash_fwd_params_sparse &params, cudaStream_t stream) 
                     // auto kernel = &flash_fwd_kernel<Kernel_traits, false, Is_causal, false, false, true, true, false>;
                     // printf("IsEvenMNConst = %d, IsEvenKConst = %d, Is_local = %d, Is_causal = %d, ReturnSoftmaxConst = %d, Is_dropout = %d\n", int(IsEvenMNConst), int(IsEvenKConst), int(Is_local), int(Is_causal), int(ReturnSoftmaxConst), int(Is_dropout));
                     // auto kernel = &flash_fwd_kernel<Kernel_traits, false, Is_causal, false, true, true, false>;
+                    // exp-occ-96k: driver gives 64KB by default (48KB/block still 1 block/SM).
+                    // V100 L1/smem share the same 128KB; opt-in to max shared (96KB) so
+                    // 2x48KB blocks can co-reside -> occupancy 6.25% -> 12.5%.
+                    C10_CUDA_CHECK(cudaFuncSetAttribute(
+                        kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+                        cudaSharedmemCarveoutMaxShared));
                     if (smem_size >= 48 * 1024) {
                         C10_CUDA_CHECK(cudaFuncSetAttribute(
                             kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
