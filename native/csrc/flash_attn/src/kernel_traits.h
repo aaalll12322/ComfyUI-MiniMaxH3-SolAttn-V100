@@ -101,7 +101,11 @@ struct Flash_fwd_kernel_traits  {
     using ElementAccum = float;
     using index_t = int64_t;
     using MMA_Atom_Arch = MMA_Atom<SM70_8x8x4_F32F16F16F32_TN>;
-    using SmemCopyAtom = Copy_Atom<DefaultCopy, Element>;
+    // exp-vec: DefaultCopy emits one LDS per element (K tile 64x128 = 8192 elems,
+    // 64 LDS/thread). ncu showed mio_throttle=1.30 as the top stall. Vectorize the
+    // smem->reg read to 128-bit (8 half per LDS): instruction count /8.
+    // sm70 Swizzle<3,3,3> keeps every 16B chunk 16B-aligned, so LDS.128 applies.
+    using SmemCopyAtom = Copy_Atom<AutoVectorizingCopyWithAssumedAlignment<128>, Element>;
     using SmemCopyAtomTransposed = Copy_Atom<DefaultCopy, Element>;
 
     // The number of threads.
