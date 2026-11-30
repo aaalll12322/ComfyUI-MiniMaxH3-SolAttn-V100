@@ -15,7 +15,7 @@ try:                                    # SLA 节点独立文件；加载失败�
 except Exception:                       # noqa: BLE001 — SLA 节点为实验特性，缺失不阻断
     pass
 
-__version__ = "1.2.1"
-VERSION_TAG = "[SolAttn-V100][V1.2.1]"
+from .version import __version__
+VERSION_TAG = f"[SolAttn-V100][V{__version__}]"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "__version__", "VERSION_TAG"]

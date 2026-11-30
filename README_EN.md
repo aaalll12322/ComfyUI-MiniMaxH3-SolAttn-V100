@@ -1,117 +1,64 @@
 # ComfyUI-MiniMaxH3-SolAttn-V100
 
-**Attention sparsity accelerator for MiniMax H3 on V100 (ComfyUI custom node) · v1.2.0 (two nodes: Sol-Attn + SLA Top-K)**
+**Attention sparsity accelerator for MiniMax H3 on V100 (sm_70) · ComfyUI custom node · `v1.3.0`**
 
-> 中文版: [README.md](README.md) · Development/design docs: [DEVELOPMENT.md](DEVELOPMENT.md) / [DEVELOPMENT_EN.md](DEVELOPMENT_EN.md)
->
-> **AI-assisted development notice**: This project was developed by the author with the help of an AI assistant (DeepSeek-V4-Flash). The author has no computer-science background; code and docs were co-written with AI. The project is shared as-is under the MIT license; if you run into issues, please open an Issue and we will help within our capabilities.
+[中文](README.md) ｜ [Results](#results) ｜ [Install](#install) ｜ [Parameters](#parameters) ｜ [SLA node](#sla-top-k-v100-node) ｜ [Performance](#performance--verification) ｜ [Changelog](#changelog)
 
-> ⏸️ **Maintenance pause (from 2026-09-01)**
->
-> This project is developed and maintained by a single person (me). I'm away for work and the GPU machine (V100) is not at hand, so **no testing, reproduction or verification is possible** — **maintenance and updates are paused from 2026-09-01**.
->
-> Every change here must be validated on real hardware (kernel behavior, routing quality, video and audio output all need end-to-end measurement). Without a GPU I cannot confirm a change actually works, nor reproduce reported problems, so I'm pausing rather than publishing untested updates.
->
-> - Released versions (v1.2.x and earlier) keep working as-is;
-> - During the pause I **cannot handle Issues / PRs** or respond to usage feedback (there is no other maintainer);
-> - If you want to keep using it: troubleshooting notes are in [DEVELOPMENT.md](DEVELOPMENT.md); for stability switch to the FP16Safe node (dense); to change the code, **vibe-coding tools (AI coding assistants)** can help you patch it yourself;
-> - Thanks for your understanding.
-
-Two independent nodes (mutually exclusive on the same MODEL — attach only one):
-
-- **Sol-Attn (V100)** (default, v1.1.1): Sol-Attn threshold routing (keep-or-drop), training-free, no paired LoRA needed. On V100 (sm_70), MiniMax H3 drops from **71-74 s/step to 43 s/step at 480p/10s (~1.7×); 24 s/step vs 33 s/step dense at 960×544/5s (+27%) with quality visually ≈ dense**.
-- **SLA Top-K (V100)** (new in v1.2.0): SLA (Sparse-Linear Attention) top-K block sparsity, paired with the lightx2v **Minimax-h3-Turbo-SLA LoRA** (4-step distilled + 85% sparsity-distilled). Density 15-19%; 15-17% faster than Sol-Attn on long sequences; audio segment auto-guarded.
+> **AI-assisted development notice**: This project was developed by the author with the help of an AI assistant (DeepSeek-V4-Flash). The author has no computer-science background; code and docs were co-written with AI. The project is shared as-is under the MIT license; if you run into issues, please open an Issue.
 
 ---
 
-## Credits (what this project references and uses)
+## Results
 
-Everything here is a **proven, existing implementation** combined together. The acceleration comes entirely from:
+Two bottlenecks when running MiniMax H3 on V100: attention takes ~79% of each step, and fp16 compute produces NaN (activation peaks ~500k). This plugin fixes both.
 
-| Component | Source | Role |
-|---|---|---|
-| **Sol-Attn sparse algorithm** | [arXiv 2607.24027](https://arxiv.org/abs/2607.24027) (NVlabs/Sana sol-engine, `techniques/sparse_backends/sol_attn/preprocess.py`) | kc/vc block stats + diag threshold + column-mean routing + keep-or-drop (`routing.py` re-implements the official algorithm; per-head independent routing) |
-| **keep-or-drop kernel** | direct source [rwashy/H3-V100](https://github.com/rwashy/H3-V100) (repo is GPL-3.0-only; its FlashAttention CUDA component is BSD 3-Clause — only that BSD component is copied); upstream [flash-attention](https://github.com/Dao-AILab/flash-attention) (Tri Dao) + [Icbears/flash-attention-v100](https://github.com/Icbears/flash-attention-v100) | selected blocks computed exactly, others skipped (`comfy_v100_solattn_cuda`: source in `native/`, or prebuilt pyd from Release) |
-| **fp16 NaN safety** | [ComfyUI-MiniMaxH3-FP16Safe](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-FP16Safe) v6.8.0 (logic embedded as `fp16safe.py`) | prescale /16 + deferred fuse + fp32 re-run fallback (**self-contained, no separate FP16Safe install needed**) |
-| **Parameter style** | [kijai/ComfyUI-SolAttn_triton](https://github.com/kijai/ComfyUI-SolAttn_triton) | tau / start_percent / end_percent / dense_blocks / sink parameter family |
-| **SLA sparse algorithm** (SLA Top-K node) | [arXiv 2509.24006](https://arxiv.org/abs/2509.24006) (thu-ml/SLA) | top-K block sparse routing (`sla_routing.py`: smooth-k + block-mean scoring + per-row top-K, line-by-line aligned with [LightX2V `get_block_map`](https://github.com/ModelTC/LightX2V/blob/main/lightx2v/common/ops/attn/utils/sla_util.py)) |
-| **SLA LoRA weights** (SLA Top-K node) | [lightx2v/Minimax-h3-Turbo-SLA](https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA) (Apache-2.0) | 4-step distilled + 85% sparsity-distilled LoRA (standard rank-128; loaded natively by ComfyUI LoraLoader, no adaptation needed) |
+| Setup | 480p/10s | 960×544/5s | 1280×736/4s | Quality |
+|---|---|---|---|---|
+| Pure FP16Safe (baseline) | 71-74 s/step | 33 s/step | — | normal |
+| **Sol-Attn (default tau=0.75, topk=32)** | **43 s/step** | **24 s/step** | **44 s/step** | visually ≈ dense |
+| **SLA Top-K (+ SLA LoRA, 0.85)** | **41 s/step** | **20 s/step** | **38 s/step** | visually ≈ dense, audio OK |
 
----
+The two nodes are **mutually exclusive** (attach one per MODEL):
 
-## Problem
-
-Two core bottlenecks of MiniMax H3 on V100:
-
-1. **Attention dominates** (~79% of per-step time at 480p), while PyTorch SDPA on V100 only reaches ~37T;
-2. **fp16 compute NaN** (H3 activations genuinely reach ~5e5, far beyond the fp16 limit ±65504); official dtype support is bf16/fp32 only, and V100 has no bf16 hardware so it falls back to fp32 (4× slower).
-
-Sol-Attn sparse idea: most attention scores are noise — **compute only the few high-value KV blocks exactly** (keep-or-drop) and skip the rest, removing the O(n²) bulk.
-
----
-
-## Measured performance (user's real ComfyUI, 480p/10s)
-
-| Config | s/step | Quality |
-|---|---|---|
-| Pure FP16Safe (baseline) | 71-74s (480p/10s); 33s (960×544/5s) | normal |
-| **Sol-Attn v1.1.1 (recommended `tau=0.75, topk=32`)** | **43s (480p/10s); 24s (960×544/5s); 44s (1280×736/4s)** | **visually ≈ dense** |
-| **SLA Top-K v1.2.0 (`sparsity_ratio=0.85` + SLA LoRA)** | **41s (480p/10s); 20s (960×544/5s); 38s (1280×736/4s); 115s (1280×736/8s)** | **visually ≈ dense, audio normal (audio guard)** |
-
-- vs pure FP16Safe: **~1.7×** at 480p/10s; **+27%** at 960×544/5s (top-K guarantee keeps quality ≈ dense on high-motion/text/complex-action scenes)
-- SLA Top-K vs Sol-Attn (same seed/prompt/LoRA): **38s vs 44s at 1280×736/4s (-14%); 115s vs 135s at 1280×736/8s (-15%); 20s vs 24s at 960×544/5s (-17%)** — SLA runs at lower density (15-19% vs 40%), and the lightx2v SLA LoRA's sparsity distillation keeps quality
-- Single attention (S=29650): sparse kernel **4.55×** vs SDPA (route+kernel 2.77×)
-- Routing v1.1: **6.2ms @ S=29650 / 35.6ms @ S=98512** (view-based block stats, zero pad copies); kernel consumes non-contiguous inputs (saves 3 copies)
-
-## Quality comparison (v1.2.0, 1280×736/4s, same prompt/reference/seed/SLA LoRA)
-
-<p align="center">
-  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.gif" width="30%" alt="SLA Top-K (click for full video)"></a>
-  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.gif" width="30%" alt="Sol-Attn (click for full video)"></a>
-  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.gif" width="30%" alt="dense (click for full video)"></a>
-</p>
-
-**Left: SLA Top-K** (38 s/step, audio normal) ｜ **Center: Sol-Attn** (44 s/step) ｜ **Right: dense** (80 s/step) ｜ *GIF is a 360-wide preview (~1.8 MB); click for the 1280×736 original*
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="SLA Top-K vs Sol-Attn vs dense frame comparison (1s/3s)">
-</p>
-
-Frame differences are the same order as Sol-Attn vs dense (SSIM ~0.72-0.75, the normal sparse-vs-dense gap); SLA audio <500Hz energy 11% (dense 8%, 34% when broken) — the audio-segment guard fixes the audio degradation seen before v1.2.0.
+- **Sol-Attn (V100)**: threshold routing (keep-or-drop), **no training, no paired LoRA** — drop it in place of the original node.
+- **SLA Top-K (V100)**: top-K block sparsity, needs the lightx2v **Minimax-h3-Turbo-SLA LoRA** (4-step distilled). Lower density (15-19%), another 15-17% faster on long sequences.
 
 ---
 
 ## Install
 
+### 1. Add the plugin
+
 ```bash
 cd ComfyUI/custom_nodes
-# Option 1: git clone (when published to GitHub)
 git clone https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100.git
-# Option 2: copy the whole folder into custom_nodes/ (kernel needed, see below)
 ```
 
-**Getting the kernel** (`comfy_v100_solattn_cuda*.pyd` / `*.so`, pick one; the plugin auto-matches any file whose name starts with `comfy_v100_solattn_cuda` — pyd on Windows, so on Linux; no specific Python-version suffix required):
-- **Release prebuilt (Windows)**: download from [GitHub Release](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/releases) (Windows + Python 3.12, zero compilation). **v1.1.1 is a pure-Python change — the kernel was NOT recompiled (sha256 `1518648115fa4c527a541ba996c59e0c5ff4c33bbca0ece82d4d56ea367c9f87`, same as v1.0.0) — grab the same pyd from the v1.0.0 Release**
-- **Build from source**: full source ships in `native/` (incl. CUTLASS), one command:
-  - **Windows** (MSVC; needs Visual Studio Build Tools + CUDA Toolkit + Windows SDK):
-    ```bash
-    cd native && python setup.py build_ext --inplace
-    # copy the artifact (comfy_v100_solattn_cuda.cpXXX-win_amd64.pyd, XXX follows the
-    # Python version used to build) to the plugin root — the plugin detects it automatically
-    ```
-  - **Linux** (GCC; needs CUDA Toolkit 12.x + python3-dev + ninja):
-    ```bash
-    cd native && CUDA_HOME=/usr/local/cuda-12.8 MAX_JOBS=8 python setup_linux.py build_ext --inplace
-    # artifact (comfy_v100_solattn_cuda.cpython-XXX-x86_64-linux-gnu.so, auto-stripped)
-    # copy to the plugin root — the plugin detects it automatically
-    ```
+### 2. Add the kernel (**required**)
 
-Restart ComfyUI. Find **"Sol-Attn (V100)"** under the `sol_attn` category.
+Binaries are not committed. Download one file for your platform from [Releases](../../releases) and put it in the plugin root:
 
-**Dependencies**:
-- **ComfyUI** (with `comfy/ldm/minimax`, PR #15224)
-- **NVIDIA V100 (sm_70)** only (raises at startup on other architectures)
-- **No extra Python packages, no extra plugins**: FP16Safe logic embedded (`fp16safe.py`); the CUTLASS kernel source ships in `native/`, prebuilt pyd from Release
+| Platform | File | Size | MD5 |
+|---|---|---|---|
+| Windows · Python 3.12 | `comfy_v100_solattn_cuda.cp312-win_amd64.v1.3.0.pyd` | 908,288 B | `3c7e49ab833be408c078ec13f90681dc` |
+| Linux · Python 3.12 | `comfy_v100_solattn_cuda.cpython-312-x86_64-linux-gnu.v1.3.0.so` | 918,376 B | `a0730d4da1a21435577d1738ace69a3e` |
+
+Keep the `comfy_v100_solattn_cuda*` prefix — the loader picks `.pyd` / `.so` by platform (the version suffix is fine).
+
+**Build it yourself** (other Python versions / own binary):
+
+```bash
+# Windows (MSVC + CUDA Toolkit + Windows SDK)
+cd native && python setup.py build_ext --inplace
+
+# Linux (GCC + CUDA Toolkit 12.x + python3-dev + ninja)
+cd native && CUDA_HOME=/usr/local/cuda-12.8 MAX_JOBS=8 python setup_linux.py build_ext --inplace
+# output is stripped automatically; copy it into the plugin root
+```
+
+### 3. Restart ComfyUI
+
+Requirements: ComfyUI (with `comfy/ldm/minimax`, PR #15224) ｜ NVIDIA **V100 (sm_70)** — other architectures fail at startup ｜ **no extra Python packages, no extra plugins** (FP16Safe is embedded in `fp16safe.py`).
 
 ---
 
@@ -121,35 +68,35 @@ Restart ComfyUI. Find **"Sol-Attn (V100)"** under the `sol_attn` category.
 H3 model ──> Sol-Attn (V100) ──> sampler (KSampler etc.)
 ```
 
-The single node performs fp16 safety + sparse. **No separate FP16Safe node needed.**
+One node does fp16 safety + sparsity; you do **not** chain a separate FP16Safe node.
 
 ### Parameters
 
-| Param | Default | Description |
+| Parameter | Default | Description |
 |---|---|---|
-| `fp16_safe` | true | Embed FP16Safe (prescale /16 + deferred fuse + fp32 re-run). Disable only if another node provides fp16 safety |
-| `tau` | 0.75 | Sparse routing threshold β: higher = sparser/faster. 0.75 ≈ 40% density (V100 real-machine, quality ≈ dense, recommended default); 1.0 ≈ 26% density (faster, quality drops on high-motion/text scenes) |
-| `start_percent` | 0.2 | Run dense before this sampling progress (paper uses 0.2; with turbo 4-step the first step is naturally dense) |
-| `end_percent` | 0.9 | Run dense after this sampling progress (0.9 = trailing 10% of steps stay dense, recommended default; 1.0 = no trailing dense, fastest) |
-| `min_tokens` | 1024 | Sequences shorter than this stay dense (SDPA) |
-| `dense_blocks` | "0-1,-1" | Transformer blocks kept dense, e.g. `"0-1"` = first two, `"0-2,-1"` = first three + last (-1 counts from the end); empty = sparsify all |
-| `h3_prefix_tokens` | 1024 | KV sink guard: protects the first tokens of the sequence from being sparsified. **Keep the default 1024; it is unrelated to the sequence length S** — the `S=...` in the console log is the sequence length, not a reference value for this parameter. **Do NOT set it ≈ S** (the sink then covers nearly the whole sequence, beyond its design semantics; measured to corrupt the last frames) |
-| `topk_blocks` | 32 | **Per-row guaranteed blocks (quality fix)**: threshold routing is a "mean-alignment detector" that filters out low-alignment high-motion/new-content blocks (lost hands/edges/limbs). Forces top-K highest-score blocks per row. 0 = off (v1.0 behavior). 32 ≈ 2% density cost on 1540 blocks |
-| `debug_nan` / `profile` | false | Pass-through FP16Safe NaN detection / timing stats |
+| `fp16_safe` | true | Embedded FP16Safe (prescale /16 + breaker + fp32 rerun). Disable only if you have your own fp16 safety |
+| `tau` | 0.75 | Routing threshold β; higher = sparser. 0.75 ≈ 40% density (quality ≈ dense, recommended); 1.0 ≈ 26% (faster, degrades on high motion/text) |
+| `start_percent` | 0.2 | Below this progress, use dense (first step of a 4-step turbo run is dense anyway) |
+| `end_percent` | 0.9 | Above this progress, use dense (last 10%); 1.0 = disabled, fastest |
+| `min_tokens` | 1024 | Sequences shorter than this skip sparsity |
+| `dense_blocks` | `"0-1,-1"` | Transformer blocks kept dense; `"0-2,-1"` = first three + last |
+| `h3_prefix_tokens` | 1024 | KV sink guard. **Keep the default, unrelated to sequence length**; `S=...` in the log is the sequence length — **do not set ≈ S** (corrupts the last frames) |
+| `topk_blocks` | 32 | Per-row guaranteed blocks: threshold routing misses high-motion keys (hands/edges). Forces the top-K blocks per row. 0 = off |
+| `debug_nan` / `profile` | false | Pass through FP16Safe NaN detection / timing |
 
-### Recommended configs
+### Recommended
 
-- **Default config = recommended config (v1.1.1, out-of-the-box)**: `tau=0.75, start_percent=0.2, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32, h3_prefix_tokens=1024` → 43 s/step at 480p/10s; 24 s/step at 960×544/5s (quality ≈ dense). **Keep `h3_prefix_tokens` at the default 1024; do not adjust it from the console `[SolAttn] S=...`** (S is the sequence length — unrelated)
-- **Speed-first**: `tau=1.0, topk_blocks=16` (lower density, faster; verify quality yourself)
-- **Max quality**: `topk_blocks=64` (more guaranteed blocks per row; most stable on motion/text; slower)
-- **Conservative**: `dense_blocks="0-2,-1"` or `end_percent=0.8` (more layers / trailing dense, sturdier quality, slightly slower)
-- **Small resolutions** (608 and below): attention share is low, sparse gains are small — prefer `end_percent=0` (fully dense) or skip the plugin
+- **Default = recommended**: `tau=0.75, topk_blocks=32, start_percent=0.2, end_percent=0.9, dense_blocks="0-1,-1"` → 43 s/step at 480p/10s, 24 s/step at 960×544/5s
+- **Speed first**: `tau=1.0, topk_blocks=16` (check quality yourself)
+- **Max quality**: `topk_blocks=64` (dynamic/text detail, noticeably slower)
+- **Conservative**: `dense_blocks="0-2,-1"` or `end_percent=0.8`
+- **Small resolutions (≤608)**: attention share is low, gain is small — skip this plugin
 
 ---
 
-## SLA Top-K (V100) node (new in v1.2.0)
+## SLA Top-K (V100) node
 
-**Purpose**: pair with the [lightx2v/Minimax-h3-Turbo-SLA](https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA) LoRA (4-step distilled + 85% sparsity-distilled). Load the LoRA with the native ComfyUI **LoraLoader** (standard rank-128; keys match the ComfyUI H3 implementation verbatim — no adaptation needed); this node supplies the matching **SLA top-K block sparsity** (per-row top-K blocks, 85% sparsity aligned with lightx2v's official config).
+Pairs with [lightx2v/Minimax-h3-Turbo-SLA](https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA) LoRA (4-step distilled + 85% sparsity-distilled). Load the LoRA with the native **LoraLoader** (standard rank-128, no adaptation needed).
 
 ```
 H3 model ──> LoraLoader(SLA LoRA) ──> SLA Top-K (V100) ──> sampler (turbo, 4 steps)
@@ -157,61 +104,150 @@ H3 model ──> LoraLoader(SLA LoRA) ──> SLA Top-K (V100) ──> sampler (
 
 ### Parameters
 
-| Param | Default | Description |
+| Parameter | Default | Description |
 |---|---|---|
-| `sparsity_ratio` | 0.85 | Fraction of key blocks skipped (0.85 = lightx2v's official distilled value; keep 15% + guards ≈ 18-19% density). Higher = faster, may drop quality |
-| `start_percent` / `end_percent` | 0.2 / 0.9 | Sampling window (same semantics as Sol-Attn; with turbo 4-step steps 1 & 4 are naturally dense) |
-| `min_tokens` | 1024 | Sequences shorter than this stay dense |
-| `dense_blocks` | "0-1,-1" | Transformer blocks kept dense (same semantics as Sol-Attn) |
-| `h3_prefix_tokens` | 1024 | text/cond/ref prefix sink guard |
-| **audio guard** | auto | Reads the H3 `PackedLayout` audio segment automatically (audio sits right before video, second-to-last segment) and **forces it dense** — SLA top-K sparse drops audio key blocks and breaks audio (measured <500Hz energy 34% vs normal 8-17%); guarded it recovers |
+| `sparsity_ratio` | 0.85 | Fraction of key blocks skipped (0.85 = lightx2v official; effective density 18-19%) |
+| `start_percent` / `end_percent` | 0.2 / 0.9 | Sampling window (same as Sol-Attn) |
+| `min_tokens` | 1024 | Sequences shorter than this skip sparsity |
+| `dense_blocks` | `"0-1,-1"` | Blocks kept dense |
+| `h3_prefix_tokens` | 1024 | Prefix sink guard |
+| Audio-segment guard | automatic | Reads the audio segment from `PackedLayout` and keeps it dense — SLA top-K otherwise drops audio keys (measured <500 Hz energy 34% vs 8-17% normal) |
 
-### Measured (V100, same-seed comparisons)
+### Measured (real V100, same seed)
 
-- 1280×736/4s: **38 s/step** vs Sol-Attn 44s / dense 80s; audio normal (<500Hz energy 11%, dense 8%)
-- 1280×736/8s: **115 s/step** vs Sol-Attn 135s (-15%)
-- 960×544/5s: **20 s/step** vs Sol-Attn 24s (-17%); 480p/10s: 41s (≈ Sol-Attn; small sequences gain little)
+- 1280×736/4s: **38 s/step** (Sol-Attn 44 s, dense 80 s)
+- 1280×736/8s: **115 s/step** (Sol-Attn 135 s, -15%)
+- 960×544/5s: **20 s/step** (Sol-Attn 24 s, -17%)
+- 480p/10s: 41 s (on par with Sol-Attn; short sequences gain little)
 
 ### Notes
 
-- **Mutually exclusive** with the Sol-Attn node (one MODEL, one `optimized_attention_override` slot)
-- SLA LoRA and a plain 4-step turbo LoRA run at the same speed (a LoRA only changes weights, not the inference path); **the SLA LoRA's value is quality** (distilled for 85% sparsity — a plain turbo LoRA may break at low density)
-- The full-paper SLA linear-attention compensation needs paired fine-tuned weights (proj_l), which the lightx2v LoRA does not contain and was not distilled for (measured: adding it degrades rel from 0.22 to 0.92). So this implementation is pure top-K sparsity — that IS the lightx2v SLA distillation target and its capability ceiling
+- **Mutually exclusive** with the Sol-Attn node (`optimized_attention_override` is a single slot)
+- SLA LoRA runs at the same speed as a normal turbo LoRA (weights only); **its value is quality** — distilled for 85% sparsity
+- The paper's linear-attention compensation needs tuned weights (proj_l) that the lightx2v LoRA does not ship; measured it degrades quality (rel 0.22→0.92), so this is pure top-K sparsity
 
 ---
 
-## Principles (summary)
+## Performance & verification
 
-1. **Routing (routing.py, official Sol-Attn algorithm)**: kc block-mean / vc block-sum → diag threshold (analytic projection in key space) → column-mean routing (|neighbor ±1) → CSR mask. Per-head independent; at 26% density rel-L2 is 0.22 vs dense, yet **real videos show no visible loss**.
-2. **Kernel**: keep-or-drop sparse kernel (selected blocks computed exactly, others skipped), fp16 + head_dim 128, sm70 CUTLASS.
-3. **FP16Safe**: x/16 prescale → qkv → attention → out_proj, unscaled ×16 in fp32; deferred isfinite fuse re-runs the whole forward in fp32 if triggered.
+### Real machine (ComfyUI)
+
+| Setup | Per step | Note |
+|---|---|---|
+| Pure FP16Safe | 71-74 s (480p/10s) | baseline |
+| Sol-Attn | 43 s (480p/10s) | **~1.7×**; 960×544/5s 24 s vs 33 s (+27%) |
+| SLA Top-K | 41 s (480p/10s) | bigger gains on long sequences |
+
+- Single attention (S=29650): sparse kernel **4.55×** faster than SDPA (2.77× including routing)
+- Routing: 6.2 ms @ S=29650 / 35.6 ms @ S=98512
+
+### v1.3.0: kernel 1.538× faster
+
+Same V100, same script, only the kernel binary swapped (S=55969, extrapolated ×50 layers):
+
+| Build | Kernel only | vs before | sparse/dense |
+|---|---|---|---|
+| before | 591.4 ms | 1.00× | 4.42× |
+| intermediate (drop P smem + 96KB carveout) | 436.1 ms | 1.36× | 5.96× |
+| **v1.3.0 (128-bit vectorized Q/K)** | **384.6 ms** | **1.538×** | **6.78×** |
+
+Real-model step A/B (`minimax_h3_hybrid_fl2va_ref2va_b25-49-int8`, default `tau=0.75/topk=32`, only the pyd swapped):
+
+| Tier | before | v1.3.0 | Speedup |
+|---|---|---|---|
+| 480p/10s | 30.1 s | **26.7 s** | **1.13×** |
+| 960×544/5s | 18.7 s | **17.0 s** | **1.10×** |
+| 1280×736/4s | 28.0 s | **24.9 s** | **1.12×** |
+
+<sub>Headless single-step timing (no sampler/VAE overhead): absolute values are lower than the real-machine numbers above, the **ratio** is the gain. That harness needs a local ComfyUI and the 20.9GB model, so it is not shipped.</sub>
+
+<details>
+<summary><b>Expand: why 1.538× (ncu data)</b></summary>
+
+**The bottleneck was occupancy**: dynamic smem 57,344 B → 1 block/SM, `warps_eligible 0.27`, 73.3% of cycles with no eligible warp.
+
+- **Step 1**: the P segment in smem (8 KB) was wasted — `convert_layout_C_to_A_v2` takes everything from registers `rP`, the passed `p_layout_warp` is only used as coordinates. Dropping it → smem 49,152 B, but the 64 KB carveout tier still allows 1 block, so set `cudaFuncAttributePreferredSharedMemoryCarveout = MaxShared` to reach the 96 KB tier → 2 blocks/SM, TC 19.77% → 26.35%
+- **Step 2**: ncu stalls `mio_throttle 1.30` >> `wait 0.80` ≈ `long_scoreboard 0.79` > `not_selected 0.25` > `barrier 0.04`. TC is not interrupted by CUDA cores (FMA only 4.91%) but throttled by the MIO queue; `barrier 0.04` means double buffering cannot help (and would push smem to 64 KB, back to 1 block). Root cause: `SmemCopyAtom` was element-wise LDS; switching to `AutoVectorizingCopyWithAssumedAlignment<128>` (sm70 `Swizzle<3,3,3>` guarantees 16B alignment) enables LDS.128 → TC 31.03%
+- **Numerics unchanged**: 100% density vs dense SDPA `maxdiff 1e-4 / rel 3.8e-4`; at full density it went from 0.73× to 1.03-1.07× of SDPA
+- **Ceiling**: TC 31.03% matches dense SDPA's 31.7%, L1TEX 72.3%; 3 blocks/SM needs ≤32KB/block — out of reach
+
+</details>
+
+### Reproduce it
+
+```bash
+python verify/verify_kernel_speed.py --seq 55969 --layers 50 --iters 5   # given S
+python verify/verify_kernel_speed.py --seq 0                             # three built-in tiers
+```
+
+Prints routing ms/layer, route+kernel ms/layer and dense SDPA ms/layer, extrapolated per step. Depends only on the plugin itself — no model needed.
+
+### Linux binary
+
+The `.so` was rebuilt alongside the `.pyd` (WSL2 Ubuntu 24.04 + CUDA 12.8 nvcc + torch 2.10.0+cu128; `sm_70` must be in `torch.cuda.get_arch_list()`). Verified on a real V100 at full density vs dense SDPA: `maxdiff 1.2e-5 / rel 4.7e-4`; S=2048/H=8 full density 1.00 ms.
+
+---
+
+## Quality comparison (v1.2.0, 1280×736/4s, same prompt/reference/seed/LoRA)
+
+<p align="center">
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_topk_1280x736.gif" width="30%" alt="SLA Top-K (click for the original video)"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/solattn_1280x736.gif" width="30%" alt="Sol-Attn (click for the original video)"></a>
+  <a href="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.mp4"><img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/dense_1280x736.gif" width="30%" alt="dense (click for the original video)"></a>
+</p>
+
+**Left: SLA Top-K** (38 s/step) ｜ **Middle: Sol-Attn** (44 s/step) ｜ **Right: dense** (80 s/step) ｜ *GIFs are 360 px previews; click for the 1280×736 originals*
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/aaalll12322/ComfyUI-MiniMaxH3-SolAttn-V100/main/videos/sla_vs_sol_vs_dense_compare.png" width="70%" alt="frame comparison (1s/3s)">
+</p>
+
+Frame differences are on the same order as Sol-Attn vs dense (SSIM ~0.72-0.75); SLA audio <500 Hz energy 11% (dense 8%, broken 34%).
+
+---
+
+## How it works (summary)
+
+1. **Routing** (`routing.py`): kc block mean / vc block sum → diag threshold (analytic projection in key space) → column-mean routing (neighbourhood ±1) → top-K guarantee → CSR mask, per head
+2. **Kernel**: keep-or-drop sparse kernel, computes selected blocks only, fp16 + head_dim 128, sm70 CUTLASS (source in `native/`)
+3. **FP16Safe**: x/16 prescale → qkv → attention → restore /16 after out_proj (fp32), deferred isfinite breaker, full fp32 rerun when triggered
 
 ---
 
 ## Known limitations
 
-- Verified only on **V100 (sm_70)** + Windows + Python 3.12 (cp312 pyd); other platforms require rebuilding native.
-- Sparse routing runs in Python (~10ms @ S=29650) — still optimizable; the kernel itself is fast (4.55×).
-- Sparse quality is judged by real video (PSNR/eyes); for sensitive scenes (fine text), raise `dense_blocks` / `end_percent` or lower `tau`.
-- Dense fallback = plain SDPA.
-- The SLA Top-K node only guarantees quality with the **lightx2v SLA LoRA** (weights distilled for its sparse path); paired with a plain turbo LoRA, quality may drop at low density.
-- The SLA audio guard depends on the ComfyUI H3 `PackedLayout` (bridged through the model forward); if ComfyUI changes that interface, this needs re-adapting.
+- Verified only on **V100 (sm_70)** + Python 3.12 (cp312). Prebuilt binaries ship via Releases; other Python versions must build their own
+- The sparse kernel supports **one full-sequence call only** (qlen == klen); chunked attention calls from upstream would produce wrong output
+- Quality is judged by eye/PSNR on real hardware; for fine text / complex limbs use `topk_blocks=64` or more `dense_blocks`
+- Dense fallback = vanilla SDPA
+- The SLA node is only quality-safe with the **lightx2v SLA LoRA** (or weights distilled on that sparse path); with a normal turbo LoRA quality may drop at low density
+- The SLA audio guard relies on ComfyUI H3's `PackedLayout`; upstream changes need adaptation
 
 ---
 
 ## Changelog
 
-- **v1.2.2 (2026-08-28)**: **Fixed misleading `h3_prefix_tokens` docs (issue #3)** — the old console log / tooltip / README wording ("suggest ≥ actual prefix") led users to set the parameter from the sequence length S; one user set ≈S (19008) and the last frames corrupted. Now uniformly: "**keep default 1024 — unrelated to S, do NOT set ≈ S**" (console log, node tooltip, README param table & recommended config in both languages updated); DEVELOPMENT gained a pitfall entry.
-- **v1.2.1 (2026-08-27)**: **Linux support** (from issue #2 community contribution, thanks lesca) — new `native/setup_linux.py` (GCC build + auto-strip of debug symbols, artifact ~1MB ≈ Windows pyd); nodes & verify scripts now load the kernel by platform (`.pyd` on Windows / `.so` on Linux), `sla_nodes.py` included; verified on WSL2 + V100 (SLA topk density 28.9% rel-L2 0.2176, SolAttn 40.0%/0.1970).
-- **v1.2.0 (2026-08-23)**: new **SLA Top-K (V100)** node (`sla_nodes.py` + `sla_routing.py`, separate files, separate node) — SLA top-K block sparsity for the lightx2v Minimax-h3-Turbo-SLA LoRA (smooth-k + block-mean scoring + per-row top-K, line-by-line aligned with LightX2V `get_block_map`); **audio-segment auto guard** (PackedLayout bridge, fixes audio corruption under SLA sparsity); includes the v1.2 streaming chunked routing (`route_chunk`, -74% routing VRAM on long sequences). Real machine: 1280×736/4s 38 s/step, 8s 115 s/step (vs Sol-Attn 44s/135s), 960×544/5s 20 s/step; audio & video normal. LoRA loads with native LoraLoader (no adaptation needed).
-- **v1.1.1 (2026-08-22, WIP)**: ① routing perf — removed per-layer GPU→CPU sync, rank int32, off half memory, view-based block stats (S=98512 route 182→35.6ms; S=174112 no longer OOM); ② **quality fix top-K guarantee** (`topk_blocks`, default 32): `combined = min(threshold, kthvalue(K-th largest))` keeps ≥K blocks per row; real-activation rel 0.1157→0.0619 (-47%), fixes hand/edge loss on high-motion/cut/text/complex-action scenes; ③ prefix debug: console prints `[SolAttn][v1.1.1] S=... density=... prefix_tokens=...`; ④ real-machine 960×544/5s (S=20822): **24 s/step vs 33 s/step dense (+27%), quality visually ≈ dense**; 480p/10s (S≈98512) 42 s/step (tau=0.75). Recommended `tau=0.75, end_percent=0.9, dense_blocks="0-1,-1", topk_blocks=32`.
-- **v1.0.0 (2026-08-20) initial release**: single node = embedded FP16Safe (`fp16safe.py`, v6.8.0 logic, self-contained) + Sol-Attn sparse (keep-or-drop, sparse-only kernel). Measured 480p/10s at **43 s/step, no visible loss** (~1.7× vs pure FP16Safe 71-74 s/step). Parameters aligned to kijai style (tau / start_percent / end_percent / min_tokens / dense_blocks / h3_prefix_tokens); dense fallback = plain SDPA; kernel source in `native/` (self-buildable), prebuilt pyd from Release. Tag `[SolAttn-V100][V1.0]`.
+- **v1.3.0 (2026-11-30)**: sm70 sparse kernel **1.538×** (591.4 → 384.6 ms), numerics unchanged (rel 3.8e-4); real-model tiers 1.10-1.13×; **Linux `.so` rebuilt** (real V100 full density rel 4.7e-4); single-source version (`version.py`), logs no longer hardcode the version
+- **v1.2.2 (2026-08-28)**: fixed misleading `h3_prefix_tokens` docs (issue #3) — "suggest ≥ actual prefix" was misread as scaling with sequence length S; one user set ≈S (19008) and the last frames corrupted. Now: "keep default 1024, unrelated to S"
+- **v1.2.1 (2026-08-27)**: **Linux support** (community contribution, thanks lesca) — `native/setup_linux.py` (GCC + auto-strip); platform-based `.pyd` / `.so` loading
+- **v1.2.0 (2026-08-23)**: new **SLA Top-K** node (`sla_nodes.py` + `sla_routing.py`) — top-K block sparsity (smooth-k + block mean + per-row top-K, aligned with LightX2V `get_block_map`); **audio-segment guard** (fixes audio corruption); streaming `route_chunk` routing (-74% routing VRAM on long sequences)
+- **v1.1.1 (2026-08-22)**: routing perf (no syncs, int32 rank, view-based block stats; S=98512 routing 182→35.6 ms); **top-K guarantee** (`topk_blocks=32`, real-activation rel 0.1157→0.0619, fixes hand/edge loss on high motion)
+- **v1.0.0 (2026-08-20)**: first release — embedded FP16Safe + Sol-Attn sparsity (keep-or-drop kernel), 43 s/step at 480p/10s (~1.7× vs pure FP16Safe)
 
 ---
 
-## Citation
+## Credits & citation
 
-The sparse algorithms used by this project come from the Sol-Attn paper (Sol-Attn node) and the SLA paper (SLA Top-K node). If this project helps you, please also cite:
+This project composes existing, verified implementations:
+
+| Component | Source | Role |
+|---|---|---|
+| **Sol-Attn algorithm** | [arXiv 2607.24027](https://arxiv.org/abs/2607.24027) (NVlabs/Sana sol-engine, `Sana/techniques/sparse_backends/sol_attn/preprocess.py`) | block stats + diag threshold + column-mean routing + keep-or-drop (`routing.py`) |
+| **keep-or-drop kernel** | [rwashy/H3-V100](https://github.com/rwashy/H3-V100) (project GPL-3.0, its FlashAttention CUDA component is BSD 3-Clause; only the BSD part is copied); upstream [flash-attention](https://github.com/Dao-AILab/flash-attention) + [Icbears/flash-attention-v100](https://github.com/Icbears/flash-attention-v100) | exact compute for selected blocks, skip the rest |
+| **fp16 NaN safety** | [ComfyUI-MiniMaxH3-FP16Safe](https://github.com/aaalll12322/ComfyUI-MiniMaxH3-FP16Safe) v6.8.0 (embedded as `fp16safe.py`) | prescale /16 + breaker + fp32 rerun |
+| **Parameter style** | [kijai/ComfyUI-SolAttn_triton](https://github.com/kijai/ComfyUI-SolAttn_triton) | parameter surface aligned |
+| **SLA algorithm** | [arXiv 2509.24006](https://arxiv.org/abs/2509.24006) (thu-ml/SLA) | top-K block sparsity (`sla_routing.py`, aligned with [LightX2V `get_block_map`](https://github.com/ModelTC/LightX2V/blob/main/lightx2v/common/ops/attn/utils/sla_util.py)) |
+| **SLA LoRA** | [lightx2v/Minimax-h3-Turbo-SLA](https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA) (Apache-2.0) | 4-step distilled + 85% sparsity-distilled |
 
 ```bibtex
 @article{solattn,
@@ -229,5 +265,5 @@ The sparse algorithms used by this project come from the Sol-Attn paper (Sol-Att
 }
 ```
 
-- Sol-Attn paper: https://arxiv.org/abs/2607.24027 ｜ Official code: <https://github.com/NVlabs/Sana/tree/sol-engine/techniques/sparse_backends/sol_attn> ｜ Project page: https://nvlabs.github.io/Sana/Sol-Attn/
-- SLA paper: https://arxiv.org/abs/2509.24006 ｜ Official code: https://github.com/thu-ml/SLA ｜ SLA LoRA: https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA ｜ LightX2V: https://github.com/ModelTC/LightX2V
+- Sol-Attn: <https://arxiv.org/abs/2607.24027> ｜ code: <https://github.com/NVlabs/Sana/tree/sol-engine/techniques/sparse_backends/sol_attn>
+- SLA: <https://arxiv.org/abs/2509.24006> ｜ <https://github.com/thu-ml/SLA> ｜ LoRA: <https://huggingface.co/lightx2v/Minimax-h3-Turbo-SLA>

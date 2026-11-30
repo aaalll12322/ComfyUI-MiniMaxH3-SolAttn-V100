@@ -24,6 +24,11 @@ from pathlib import Path
 import torch
 
 LOGGER = logging.getLogger("SolAttn")
+
+try:                                    # 版本号单一来源（见 version.py）
+    from .version import __version__ as _VERSION
+except ImportError:                     # 直接被当顶层模块 import 时
+    _VERSION = "1.3.0"
 SPARSE_KEY = "solattn_sparse"
 TAU_KEY = "solattn_tau"
 START_PERCENT_KEY = "solattn_start_percent"
@@ -155,7 +160,7 @@ def _sparse_attn(q, k, v, heads, scale, opts):
     if S not in _REPORTED_STATS:
         _REPORTED_STATS.add(S)
         dens = float(cnt.float().mean().item()) / max((S + 63) // 64, 1)
-        print(f"[SolAttn][v1.1.1] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
+        print(f"[SolAttn][v{_VERSION}] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
               f"| prefix_tokens={prefix_tokens}（KV sink 保底，默认 1024 即可，"
               f"勿设为 ≈S，否则末尾帧崩坏）| topk_blocks={topk_k}", flush=True)
     softmax_scale = float(scale if scale is not None else 1.0 / math.sqrt(D))
@@ -314,7 +319,7 @@ class SolAttnV100:
         transformer_options[PREFIX_TOKENS_KEY] = int(h3_prefix_tokens)
         transformer_options[TOPK_KEY] = int(topk_blocks)
         _install_block_index(diffusion)
-        LOGGER.info("[SolAttn][V1.1.1] active: fp16_safe=%s tau=%.2f window=[%.2f,%.2f] "
+        LOGGER.info(f"[SolAttn][v{_VERSION}] active: fp16_safe=%s tau=%.2f window=[%.2f,%.2f] "
                     "min_tokens=%d dense_blocks=%s prefix=%d topk=%d",
                     bool(fp16_safe), float(tau), float(start_percent), float(end_percent),
                     int(min_tokens), dense_blocks or "(none)", int(h3_prefix_tokens),

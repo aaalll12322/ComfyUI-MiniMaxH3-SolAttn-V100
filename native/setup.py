@@ -78,7 +78,7 @@ extension = CUDAExtension(
 
 setup(
     name="comfy-v100-solattn",
-    version="1.0.0",
+    version="1.3.0",
     ext_modules=[extension],
     cmdclass={"build_ext": WindowsSdkBuildExtension.with_options(use_ninja=True)},
 )

@@ -27,6 +27,11 @@ from pathlib import Path
 import torch
 
 LOGGER = logging.getLogger("SLAV100")
+
+try:                                    # 版本号单一来源（见 version.py）
+    from .version import __version__ as _VERSION
+except ImportError:
+    _VERSION = "1.3.0"
 SPARSE_KEY = "sla_sparse"
 START_PERCENT_KEY = "sla_start_percent"
 END_PERCENT_KEY = "sla_end_percent"
@@ -139,7 +144,7 @@ def _sparse_attn(q, k, v, heads, scale, opts):
         dens = float(cnt.float().mean().item()) / max((S + 63) // 64, 1)
         a_info = (f"audio_rows={audio_range[1] - audio_range[0]}"
                   if audio_range else "audio=UNKNOWN")
-        print(f"[SLAV100][v0.2] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
+        print(f"[SLAV100][v{_VERSION}] S={S} blocks={math.ceil(S / 64)} 密度≈{dens * 100:.1f}% "
               f"（topk_ratio={topk_ratio:.2f}）| prefix_tokens={prefix_tokens} | "
               f"{a_info}（保底）", flush=True)
     softmax_scale = float(scale if scale is not None else 1.0 / math.sqrt(D))
@@ -329,7 +334,7 @@ class SLAV100:
         transformer_options[PREFIX_TOKENS_KEY] = int(h3_prefix_tokens)
         _install_block_index(diffusion)
         _install_layout_hook(diffusion)                 # 音频段保底：桥接 layout -> options
-        LOGGER.info("[SLAV100][v0.2] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
+        LOGGER.info(f"[SLAV100][v{_VERSION}] active: fp16_safe=%s sparsity=%.2f window=[%.2f,%.2f] "
                     "min_tokens=%d dense_blocks=%s prefix=%d audio_guard=auto",
                     bool(fp16_safe), float(sparsity_ratio), float(start_percent),
                     float(end_percent), int(min_tokens), dense_blocks or "(none)",
